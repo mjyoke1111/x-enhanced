@@ -112,8 +112,12 @@ Full instructions and troubleshooting: [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ## 🧱 Patch catalog
 
-See [`PATCHES.md`](PATCHES.md) for the complete list of all 204 patches with descriptions and
-target versions.
+Auto-generated from [`patches-list.json`](patches-list.json) on every release:
+
+<!-- PATCHES_START -->
+<!-- PATCHES_END -->
+
+[`PATCHES.md`](PATCHES.md) also lists every patch with descriptions and target versions.
 
 <details>
 <summary><b>Highlights (55 NewX patches)</b></summary>
