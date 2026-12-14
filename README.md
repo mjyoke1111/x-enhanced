@@ -5,6 +5,8 @@
 <br/>
 
 <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="https://img.shields.io/github/v/release/mjyoke1111/x-enhanced?style=for-the-badge&label=release&color=22D3EE" alt="Latest release" /></a>
+<a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="https://img.shields.io/github/downloads/mjyoke1111/x-enhanced/total?style=for-the-badge&label=downloads&color=34D399" alt="Total downloads" /></a>
+<a href="https://github.com/mjyoke1111/x-enhanced/stargazers"><img src="https://img.shields.io/github/stars/mjyoke1111/x-enhanced?style=for-the-badge&color=FBBF24" alt="Stars" /></a>
 <a href="https://github.com/mjyoke1111/x-enhanced/commits/main"><img src="https://img.shields.io/github/last-commit/mjyoke1111/x-enhanced/main?style=for-the-badge&color=60A5FA" alt="Last commit" /></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-A78BFA?style=for-the-badge" alt="GPL-3.0 license" /></a>
 <a href="https://github.com/crimera/piko"><img src="https://img.shields.io/badge/built%20on-Piko%20by%20crimera-34D399?style=for-the-badge" alt="Built on Piko" /></a>
@@ -18,7 +20,17 @@ Tuned for **X `12.51.0-prod.01`** · 55 NewX patches · GPL-3.0
   <img src="docs/brand/add-to-morphe.png" alt="Add to Morphe" height="56" />
 </a>
 
+<br/>
+
+<a href="https://buymeacoffee.com/mjyoke1111"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee" /></a>
+<a href="https://github.com/mjyoke1111"><img src="https://img.shields.io/badge/GitHub-mjyoke1111-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" /></a>
+<a href="https://github.com/mjyoke1111/mjyoke1111-morphe-patches"><img src="https://img.shields.io/badge/all%20patches-one%20source-7C3AED?style=for-the-badge" alt="MJYOKE1111 Morphe Patches" /></a>
+
 </div>
+
+<p align="center">
+  <img src="docs/brand/poster.png" alt="X Enhanced at a glance" width="70%" />
+</p>
 
 ---
 
