@@ -1,0 +1,7 @@
+{
+  "created_at": "2026-12-15T03:15:00",
+  "description": "## [3.13.0-dev.3](https://github.com/mjyoke1111/piko-x/compare/4fa7bf2...v3.13.0-dev.3) (2026-12-15)\n\n### 🚀 Updated App Support\n\n* **X / NewX:** Add support for 12.51.0-prod.01 (versionCode 312510001, minSdk 32)\n* **NewX resolvers:** Adopt upstream dev resolver fixes for timeline models, drawer, reply bar, profile photo gallery, timeline refresh, navigation bar, and downloads\n* **NewX: Hide post dividers:** Degrade gracefully when the legacy reply facepile renderer is absent in 12.51\n\n### ✅ Verification\n\n* All 55 NewX patches apply cleanly to stock X 12.51.0-prod.01 (84.2s)\n* Patched APK signed and verified (`X-12.51-patched.apk`)\n",
+  "download_url": "https://github.com/mjyoke1111/piko-x/releases/download/v3.13.0-dev.3/patches-3.13.0-dev.3.mpp",
+  "signature_download_url": "",
+  "version": "3.13.0-dev.3"
+}
