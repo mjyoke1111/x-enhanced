@@ -1,3 +1,14 @@
+## 1.0.0 (2026-12-14)
+
+### 🐛 Bug Fixes
+
+* **ci:** release without a GPG key and on JDK 21 ([b62e4f4](https://github.com/mjyoke1111/x-enhanced/commit/b62e4f4b4395c7967477b484b8f56bc3645e5d5f))
+* **NewX:** translate single words and short lines, add timeline auto-translate ([dcc8586](https://github.com/mjyoke1111/x-enhanced/commit/dcc85869a396d9e7d2912eb977f64641d0da1daa))
+
+### ✨ New Features
+
+* **X:** Piko Morphe patches for X 12.51.0-prod.01 ([0f91568](https://github.com/mjyoke1111/x-enhanced/commit/0f91568fea033077f0f9fb838d7cbfc758470cb1))
+
 ## [3.13.0-dev.2](https://github.com/crimera/piko/compare/v3.13.0-dev.1...v3.13.0-dev.2) (2026-12-13)
 
 ### 🐛 Bug Fixes
