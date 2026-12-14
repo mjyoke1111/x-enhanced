@@ -44,6 +44,7 @@ public final class PostTranslator {
     public static final String MENU_SETTING = "newx.translation.menu_option";
     public static final String FORCE_BUTTON_SETTING = "newx.translation.force_button";
     public static final String INLINE_SETTING = "newx.translation.inline";
+    public static final String AUTO_SETTING = "newx.translation.auto";
     private static final String OPTION_NAME = NewXPostOptionActions.TRANSLATE_ACTION;
     private static final String OPTION_LABEL = "Translate";
     private static final String URT_POST_CLASS = "com.x.models.timelines.items.UrtTimelinePost";
@@ -169,9 +170,22 @@ public final class PostTranslator {
         return original || inlineEnabled();
     }
 
-    /** Hides settings that only control NewX's remote Grok post translation while inline translation is active. */
+    /**
+     * Keeps NewX's automatic post translation enabled when the auto-translate preference is on, and
+     * hides the remote Grok translation settings while the inline translator replaces them.
+     *
+     * <p>NewX asks this value for `grok_translations_post_auto_translation_is_enabled`. Returning
+     * true makes NewX request a translation for every eligible post, and that request is answered by
+     * {@link #translate(Object, Object)} through the selected provider instead of Grok.
+     */
     public static boolean useOriginalSettings(boolean original) {
+        if (autoTranslateEnabled()) return true;
         return original && !inlineEnabled();
+    }
+
+    /** True when the user asked for every non-target-language post to be translated automatically. */
+    public static boolean autoTranslateEnabled() {
+        return SettingsRegistry.getBooleanOrDefault(AUTO_SETTING, false);
     }
 
     /** Resolves ordered poll labels from NewX's stable card-binding map through patch-time accessors. */
@@ -226,9 +240,11 @@ public final class PostTranslator {
             String sourceLanguage
     ) {
         try {
+            // A one-word post gives Google nothing to detect from, so pass the language X already
+            // knows for this post; without it short text is echoed back untranslated.
             TranslationResult postResult = text.trim().isEmpty()
                     ? new TranslationResult("", null)
-                    : provider.translateText(text, null, targetLanguage);
+                    : provider.translateText(text, sourceLanguage, targetLanguage);
             String translatedText = postResult.text;
             List<String> translatedPolls = new ArrayList<>(pollChoices.size());
             String detectedSource = postResult.sourceLanguage;
@@ -356,7 +372,9 @@ public final class PostTranslator {
     }
 
     private static boolean inlineEnabled() {
-        return SettingsRegistry.getBooleanOrDefault(INLINE_SETTING, false);
+        // Auto-translation is driven through the same request hook, so it implies the inline
+        // translator even when that switch on its own is off.
+        return SettingsRegistry.getBooleanOrDefault(INLINE_SETTING, false) || autoTranslateEnabled();
     }
 
     private static String subtitleFor(String providerName, String sourceLanguage, String targetLanguage) {

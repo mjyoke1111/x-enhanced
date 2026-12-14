@@ -260,6 +260,12 @@ val newXTranslatorPatch =
                         order = 300,
                         defaultValue = false,
                     )
+                    toggle(
+                        id = "newx.translation.auto",
+                        strings = settingStrings("piko_newx_translation_auto"),
+                        order = 350,
+                        defaultValue = false,
+                    )
                     customScreen(
                         id = "newx.translation.translator",
                         strings = settingStrings("piko_newx_translation_translator"),
