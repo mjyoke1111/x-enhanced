@@ -1,4 +1,4 @@
-rootProject.name = "piko-twitter-patches"
+rootProject.name = "x-enhanced"
 
 buildCache {
     local {

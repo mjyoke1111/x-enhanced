@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Upstream Piko issues
+    url: https://github.com/crimera/piko/issues
+    about: Report patch feature requests or general Piko issues upstream.
+  - name: Upstream Piko discussions
+    url: https://github.com/crimera/piko/discussions
+    about: Discuss patch ideas with the Piko maintainers.

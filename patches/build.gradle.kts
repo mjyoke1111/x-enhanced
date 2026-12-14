@@ -14,12 +14,12 @@ configurations.configureEach {
 
 patches {
     about {
-        name = "Piko"
-        description = "Morphe patches focused on Twitter/X"
-        source = "git@github.com:crimera/piko.git"
-        author = "crimera"
-        contact = "na"
-        website = "https://github.com/crimera/piko"
+        name = "X Enhanced"
+        description = "Morphe patches for X (Twitter), built on Piko"
+        source = "https://github.com/mjyoke1111/x-enhanced.git"
+        author = "mjyoke1111 and Piko contributors"
+        contact = "https://github.com/mjyoke1111/x-enhanced/issues"
+        website = "https://github.com/mjyoke1111/x-enhanced"
         license = "GNU General Public License v3.0"
     }
 }
