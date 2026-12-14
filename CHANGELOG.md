@@ -1,3 +1,9 @@
+## [3.13.1](https://github.com/mjyoke1111/x-enhanced/compare/v3.13.0...v3.13.1) (2026-12-14)
+
+### 🐛 Bug Fixes
+
+* **ci:** drop the backmerge plugin that needs a dev branch ([3d3bcd8](https://github.com/mjyoke1111/x-enhanced/commit/3d3bcd85120120225a86c390ed3663254155b9c7))
+
 ## 1.0.0 (2026-12-14)
 
 ### 🐛 Bug Fixes
