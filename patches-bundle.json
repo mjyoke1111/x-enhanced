@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-14T20:49:24",
-  "description": "## [3.13.1](https://github.com/mjyoke1111/x-enhanced/compare/v3.13.0...v3.13.1) (2026-12-14)\n\n### 🐛 Bug Fixes\n\n* **ci:** drop the backmerge plugin that needs a dev branch ([8b20165](https://github.com/mjyoke1111/x-enhanced/commit/8b20165298d3c7a95773e52211227ea9e5441542))",
-  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.13.1/patches-3.13.1.mpp",
+  "created_at": "2026-12-15T03:34:50",
+  "description": "## [3.14.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.13.1...v3.14.0) (2026-12-15)\n\n### ✨ New Features\n\n* **newx:** add X Enhanced app name and launcher icon ([eca5642](https://github.com/mjyoke1111/x-enhanced/commit/eca564230fabfb54af7f7675cdf30289bc79c838))",
+  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.14.0/patches-3.14.0.mpp",
   "signature_download_url": "",
-  "version": "3.13.1"
+  "version": "3.14.0"
 }

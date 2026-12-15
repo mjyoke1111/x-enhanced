@@ -1,3 +1,9 @@
+## [3.14.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.13.1...v3.14.0) (2026-12-15)
+
+### ✨ New Features
+
+* **newx:** add X Enhanced app name and launcher icon ([476cfcc](https://github.com/mjyoke1111/x-enhanced/commit/476cfccc2107295165550a36eaf13eaa41fc48a2))
+
 ## [3.13.1](https://github.com/mjyoke1111/x-enhanced/compare/v3.13.0...v3.13.1) (2026-12-14)
 
 ### 🐛 Bug Fixes
