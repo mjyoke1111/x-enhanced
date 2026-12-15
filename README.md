@@ -4,7 +4,7 @@
 
 # X Enhanced
 
-**A production-grade Morphe patch set for X (Twitter).** Tuned for `12.51.0-prod.01` · 77 patches · built on [Piko](https://github.com/crimera/piko) · GPL-3.0
+**A production-grade Morphe patch set for X (Twitter).** Tuned for X `12.51.0-prod.01` and Instagram · 205 patches · built on [Piko](https://github.com/crimera/piko) · GPL-3.0
 
 <p>
   <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="https://img.shields.io/github/v/release/mjyoke1111/x-enhanced?style=for-the-badge&label=release&color=22D3EE" alt="Latest release" /></a>
@@ -29,7 +29,7 @@
 ## What it is
 
 Every patch here is upstream Piko code, compiled with the resolver updates X `12.51.0-prod.01`
-needs and verified against the stock APK. Nothing is rewritten or rebranded — see
+and Instagram need and verified against the stock APK. Nothing is rewritten or rebranded — see
 [`CREDITS.md`](CREDITS.md).
 
 ## Install
