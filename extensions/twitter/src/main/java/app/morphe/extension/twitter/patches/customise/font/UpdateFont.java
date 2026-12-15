@@ -25,8 +25,8 @@ public class UpdateFont {
     public static final String FONT_FILE_NAME = "custom_font.ttf";
     public static final String EMOJI_FONT_FILE_NAME = "custom_emoji_font.ttf";
 
-    private static Typeface textTypeface;
-    private static Typeface emojiTypeface;
+    private static volatile Typeface textTypeface;
+    private static volatile Typeface emojiTypeface;
     private static final Context context;
     private static final boolean isCustomFontEnabled;
     private static final boolean isCustomEmojiFontEnabled;
@@ -91,12 +91,13 @@ public class UpdateFont {
                     Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
                 );
             }
-            if(isCustomEmojiFontEnabled) {
+            Typeface resolvedEmojiTypeface = emojiTypeface;
+            if(isCustomEmojiFontEnabled && resolvedEmojiTypeface != null) {
                 Matcher matcher = emojiPattern.matcher(input);
 
                 while (matcher.find()) {
                     ss.setSpan(
-                        new TypefaceSpan(emojiTypeface),
+                        new TypefaceSpan(resolvedEmojiTypeface),
                         matcher.start(),
                         matcher.end(),
                         Spannable.SPAN_EXCLUSIVE_EXCLUSIVE

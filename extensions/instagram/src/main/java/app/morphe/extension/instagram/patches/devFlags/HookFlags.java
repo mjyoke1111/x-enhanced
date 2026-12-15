@@ -13,6 +13,7 @@ import android.content.SharedPreferences;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import app.morphe.extension.crimera.PikoUtils;
 import app.morphe.extension.instagram.entity.DeveloperOptions;
@@ -27,8 +28,8 @@ import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 
 public class HookFlags {
-    private static Map<String, Boolean> BOOL_FLAGS = new HashMap<>();
-    private static Map<String, Long> LONG_FLAGS = new HashMap<>();
+    private static volatile Map<String, Boolean> BOOL_FLAGS = new ConcurrentHashMap<>();
+    private static volatile Map<String, Long> LONG_FLAGS = new ConcurrentHashMap<>();
     private static volatile Map<String, Object> extendedFlags = java.util.Collections.emptyMap();
     private static DeveloperOptions developerOptions = new DeveloperOptions();
 
@@ -185,15 +186,17 @@ public class HookFlags {
             Map<String, Boolean> choices = FlagsSharedPref.getAll();
             hideSuggestedAccounts = (SettingsStatus.disableDiscoverPeople || SettingsStatus.recommendedFlags)
                     && Pref.disableDiscoverPeople();
+            Map<String, Boolean> nextBoolFlags = new ConcurrentHashMap<>(BOOL_FLAGS);
             applyFeatureFlags(context.getSharedPreferences(Constants.PIKO_SETTINGS, Context.MODE_PRIVATE),
-                    choices, BOOL_FLAGS, hideSuggestedAccounts);
-            LONG_FLAGS = loadLongFlags();
+                    choices, nextBoolFlags, hideSuggestedAccounts);
+            if (SettingsStatus.recommendedFlags) {
+                nextBoolFlags.putAll(choices);
+            }
+            BOOL_FLAGS = nextBoolFlags;
+            LONG_FLAGS = new ConcurrentHashMap<>(loadLongFlags());
             extendedFlags = SettingsStatus.recommendedFlags
                     ? FlagsSharedPref.extendedOverrides(context.getSharedPreferences(Constants.REC_FLAGS, Context.MODE_PRIVATE).getAll())
                     : java.util.Collections.emptyMap();
-            if (SettingsStatus.recommendedFlags) {
-                BOOL_FLAGS.putAll(choices);
-            }
         }
     }
 
@@ -215,13 +218,19 @@ public class HookFlags {
 
     public static Boolean handleBoolFlags(long mobileConfigSpecifier) {
         try {
+            Map<String, Boolean> boolFlags = BOOL_FLAGS;
+            boolean hideComments = Pref.hideCommentButtons();
+            if ((boolFlags == null || boolFlags.isEmpty()) && !hideComments) {
+                return null;
+            }
             DeveloperOptionsItem developerOptionsItem = new DeveloperOptionsItem(mobileConfigSpecifier);
             String configId = developerOptionsItem.getConfigId();
             // Focus Lock can expire while Instagram is running, so leave the saved overrides intact.
-            if (CAPTION_COMMENT_SHEET_FLAGS.contains(configId) && Pref.hideCommentButtons()) return false;
+            if (hideComments && CAPTION_COMMENT_SHEET_FLAGS.contains(configId)) return false;
 
-            Boolean universalFlag = BOOL_FLAGS.get(developerOptionsItem.getUniversalId());
-            return universalFlag != null ? universalFlag : BOOL_FLAGS.get(configId);
+            if (boolFlags == null || boolFlags.isEmpty()) return null;
+            Boolean universalFlag = boolFlags.get(developerOptionsItem.getUniversalId());
+            return universalFlag != null ? universalFlag : boolFlags.get(configId);
         } catch (Exception e) {
             PikoUtils.logger(e);
         }
@@ -232,13 +241,17 @@ public class HookFlags {
     // as long instead of boolean
     public static Long handleLongFlags(long mobileConfigSpecifier) {
         try {
+            Map<String, Long> longFlags = LONG_FLAGS;
+            if (longFlags == null || longFlags.isEmpty()) {
+                return null;
+            }
             DeveloperOptionsItem developerOptionsItem = new DeveloperOptionsItem(mobileConfigSpecifier);
             String universalId = developerOptionsItem.getUniversalId();
-            Long universalFlag = LONG_FLAGS.getOrDefault(universalId, null);
-            if(universalFlag!=null) return universalFlag;
+            Long universalFlag = longFlags.get(universalId);
+            if (universalFlag != null) return universalFlag;
 
             String configId = developerOptionsItem.getConfigId();
-            return LONG_FLAGS.getOrDefault(configId, null);
+            return longFlags.get(configId);
         } catch (Exception e) {
             PikoUtils.logger(e);
         }

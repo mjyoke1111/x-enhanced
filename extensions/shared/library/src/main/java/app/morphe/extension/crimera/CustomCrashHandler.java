@@ -21,21 +21,40 @@ import app.morphe.extension.crimera.constants.ExtensionStrings;
 import app.morphe.extension.shared.Utils;
 
 public class CustomCrashHandler implements Thread.UncaughtExceptionHandler {
+    private static final ThreadLocal<Boolean> IN_CRASH_HANDLER = new ThreadLocal<>();
     private final Context context;
     private final Thread.UncaughtExceptionHandler defaultHandler;
 
     public CustomCrashHandler(Context context) {
+        this(context, Thread.getDefaultUncaughtExceptionHandler());
+    }
+
+    CustomCrashHandler(Context context, Thread.UncaughtExceptionHandler defaultHandler) {
         this.context = context;
-        this.defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+        this.defaultHandler = defaultHandler;
     }
 
     @Override
     public void uncaughtException(Thread thread, Throwable throwable) {
-        String stackTrace = Log.getStackTraceString(throwable);
-        saveCrashToFile(stackTrace);
-
-        // Pass to original handler to handle OS-level crash cleanup
-        defaultHandler.uncaughtException(thread, throwable);
+        if (Boolean.TRUE.equals(IN_CRASH_HANDLER.get())) {
+            if (defaultHandler != null && defaultHandler != this) {
+                defaultHandler.uncaughtException(thread, throwable);
+            }
+            return;
+        }
+        IN_CRASH_HANDLER.set(Boolean.TRUE);
+        try {
+            String stackTrace = Log.getStackTraceString(throwable);
+            saveCrashToFile(stackTrace);
+        } catch (Throwable ignored) {
+            // Never prevent OS-level crash cleanup if logging fails.
+        } finally {
+            IN_CRASH_HANDLER.remove();
+            // Pass to original handler to handle OS-level crash cleanup
+            if (defaultHandler != null && defaultHandler != this) {
+                defaultHandler.uncaughtException(thread, throwable);
+            }
+        }
     }
 
     private void saveCrashToFile(String stackTrace) {
@@ -66,8 +85,8 @@ public class CustomCrashHandler implements Thread.UncaughtExceptionHandler {
                 PikoUtils.toast("Failed to create Crashlogs file");
             }
 
-        } catch (Exception e) {
-            PikoUtils.logger(e);
+        } catch (Throwable e) {
+            PikoUtils.logger(e instanceof Exception ? (Exception) e : new RuntimeException(e));
         }
     }
 }

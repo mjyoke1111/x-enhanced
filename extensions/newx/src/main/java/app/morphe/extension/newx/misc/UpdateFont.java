@@ -49,8 +49,8 @@ public class UpdateFont {
     private static final int PICK_FONT_REQUEST_CODE = 0x5061;
     private static final int PICK_EMOJI_FONT_REQUEST_CODE = 0x5062;
 
-    private static Typeface textTypeface;
-    private static Typeface emojiTypeface;
+    private static volatile Typeface textTypeface;
+    private static volatile Typeface emojiTypeface;
     private static final Context context;
     private static final boolean isCustomFontEnabled;
     private static final boolean isSystemFontEnabled;

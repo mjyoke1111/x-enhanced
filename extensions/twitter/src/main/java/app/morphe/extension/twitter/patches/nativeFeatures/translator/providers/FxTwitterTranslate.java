@@ -21,7 +21,9 @@ import org.json.JSONObject;
 */
 public class FxTwitterTranslate implements Translate {
     private static final String BASE_URL = "https://api.fxtwitter.com/piko/status/";
-    private String PROVIDER_NAME = "FxTwitter";
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+    private static final int READ_TIMEOUT_MS = 15_000;
+    private volatile String PROVIDER_NAME = "FxTwitter";
 
     @Override
     public String getProviderName(){
@@ -42,32 +44,44 @@ public class FxTwitterTranslate implements Translate {
 
             @Override
             protected String doInBackground(Void... voids) {
+                HttpURLConnection connection = null;
                 try {
-
                     // Construct the full URL
-                    String fullUrl = BASE_URL+String.valueOf(tweetId)+"/"+toLang;
+                    String fullUrl = BASE_URL + String.valueOf(tweetId) + "/" + toLang;
 
                     // Create connection
                     URL url = new URL(fullUrl);
-                    HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                    connection = (HttpURLConnection) url.openConnection();
 
-                    // Set request headers
+                    // Set request headers and bounded timeouts
                     connection.setRequestMethod("GET");
+                    connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                    connection.setReadTimeout(READ_TIMEOUT_MS);
+
+                    int status = connection.getResponseCode();
+                    if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
+                        throw new java.io.IOException("FxTwitter returned HTTP " + status);
+                    }
 
                     // Read the response
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
                     StringBuilder response = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        response.append(line);
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            response.append(line);
+                        }
                     }
-                    reader.close();
 
                     // Parse the JSON response
                     return parseTranslationResponse(response.toString());
                 } catch (Exception e) {
                     error = e;
                     return null;
+                } finally {
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
                 }
             }
 

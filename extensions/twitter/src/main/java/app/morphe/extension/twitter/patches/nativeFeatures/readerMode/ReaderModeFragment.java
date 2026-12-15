@@ -114,27 +114,27 @@ public class ReaderModeFragment extends Fragment {
     private String getHtmlFromUrl(String urlString) {
         StringBuilder content = new StringBuilder();
         HttpURLConnection conn = null;
-        BufferedReader reader = null;
 
         try {
             URL url = new URL(urlString);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(15_000);
             conn.setRequestProperty("User-Agent", "TelegramBot");
 
-            reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                content.append(line);
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    content.append(line);
+                }
             }
-            reader.close();
-
         } catch (Exception e) {
             e.printStackTrace();
             return null;
         } finally {
             if (conn != null) conn.disconnect();
-            try { if (reader != null) reader.close(); } catch (Exception ignore) {}
         }
         return content.toString();
     }

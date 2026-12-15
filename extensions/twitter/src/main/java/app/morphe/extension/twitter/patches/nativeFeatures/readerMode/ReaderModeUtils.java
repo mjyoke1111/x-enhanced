@@ -112,32 +112,30 @@ public class ReaderModeUtils {
 
         StringBuilder content = new StringBuilder();
         HttpURLConnection conn = null;
-        BufferedReader reader = null;
 
         try {
             URL url = new URL(api);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(15_000);
             conn.setRequestProperty("Accept", "application/json");
 
-            reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                content.append(line);
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    content.append(line);
+                }
             }
-            String data = content.toString();
             return new JSONObject(content.toString());
 
         } catch (Exception e) {
             e.printStackTrace();
             return null;
         } finally {
-            if (conn != null)
+            if (conn != null) {
                 conn.disconnect();
-            try {
-                if (reader != null)
-                    reader.close();
-            } catch (Exception ignore) {
             }
         }
     }

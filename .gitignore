@@ -135,3 +135,11 @@ bin/
 /local.properties
 
 .direnv
+
+# Native binaries & Rust targets
+rust/*/target/
+*.node
+*.so
+*.dylib
+*.dll
+*.a

@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 
 // Lcom/twitter/media/av/model/b0;
 public class Video extends Debug {
+    private static final Pattern RESOLUTION_PATTERN = Pattern.compile("/(\\d+x\\d+)/");
     private final Object obj;
 
     public Video(Object obj) {
@@ -20,14 +21,17 @@ public class Video extends Debug {
         this.obj = obj;
     }
 
+    public static String parseResolution(String mediaUrl) {
+        if (mediaUrl == null || mediaUrl.isEmpty()) {
+            return null;
+        }
+        Matcher matcher = RESOLUTION_PATTERN.matcher(mediaUrl);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
     public String getResolution(){
         try {
-            Pattern pattern = Pattern.compile("/(\\d+x\\d+)/");
-            Matcher matcher = pattern.matcher(this.getMediaUrl());
-
-            if (matcher.find()) {
-                return matcher.group(1);
-            }
+            return parseResolution(this.getMediaUrl());
         } catch (Exception e) {
             PikoUtils.logger(e);
         }
@@ -58,13 +62,13 @@ public class Video extends Debug {
     public String getExtension()
             throws Exception {
         String codec = this.getCodec();
-        if (codec.equals("video/mp4")) {
+        if ("video/mp4".equals(codec)) {
             return "mp4";
         }
-        if (codec.equals("video/webm")) {
+        if ("video/webm".equals(codec)) {
             return "webm";
         }
-        if (codec.equals("application/x-mpegURL")) {
+        if ("application/x-mpegURL".equals(codec)) {
             return "m3u8";
         }
         return "unknown";

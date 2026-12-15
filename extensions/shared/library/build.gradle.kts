@@ -14,9 +14,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     // Shared in-app logging and themeable settings UI. `api` so app extension modules compile
     // against them through this module, and so both are dexed into the shared bundle.
     api(libs.piko.extension.library)

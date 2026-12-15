@@ -125,12 +125,17 @@ public class InstaUtils {
             return;
         }
         Utils.runOnBackgroundThread(() -> {
+            HttpURLConnection connection = null;
             try {
                 Route route = new Route(GET, endpoint);
-                HttpURLConnection connection = Requester.getConnectionFromRoute(host, route);
+                connection = Requester.getConnectionFromRoute(host, route);
                 String response = Requester.parseString(connection);
+                if (response == null) {
+                    throw new java.io.IOException("Empty response body");
+                }
 
-                boolean fileWritten = PikoUtils.writeFile(outputFile, response.getBytes(), false);
+                boolean fileWritten = PikoUtils.writeFile(
+                        outputFile, response.getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
 
                 new Handler(Looper.getMainLooper()).post(() -> {
                     if (!fileWritten) {
@@ -146,7 +151,12 @@ public class InstaUtils {
 
             } catch (Exception e) {
                 PikoUtils.logger(e);
-                PikoUtils.toast(str("piko_download_failed_media") + outputFile.getName());
+                new Handler(Looper.getMainLooper()).post(() ->
+                        PikoUtils.toast(str("piko_download_failed_media") + outputFile.getName()));
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
             }
         });
     }

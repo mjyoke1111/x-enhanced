@@ -971,11 +971,20 @@ public final class InstantsVaultActivity {
                                 || code == HttpURLConnection.HTTP_GONE;
                         return null;
                     }
+                    final int maxThumbnailBytes = 16 * 1024 * 1024;
+                    if (conn.getContentLengthLong() > maxThumbnailBytes) {
+                        return null;
+                    }
                     try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         byte[] buf = new byte[8192];
                         int n;
-                        while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                        while ((n = in.read(buf)) != -1) {
+                            if (bos.size() + n > maxThumbnailBytes) {
+                                return null;
+                            }
+                            bos.write(buf, 0, n);
+                        }
                         byte[] data = bos.toByteArray();
 
                         BitmapFactory.Options o = new BitmapFactory.Options();

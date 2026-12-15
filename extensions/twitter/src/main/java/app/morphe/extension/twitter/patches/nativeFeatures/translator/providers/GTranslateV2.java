@@ -25,6 +25,8 @@ public class GTranslateV2 implements Translate {
     private static final String BASE_URL = "https://ftapi.pythonanywhere.com/translate";
     private static final String USER_AGENT = "Mozilla/5.0 (X11; Ubuntu; Linux i686; rv:56.0) Gecko/20100101 Firefox/56.0";
     private static final String ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+    private static final int READ_TIMEOUT_MS = 15_000;
 
     @Override
     public String getProviderName(){
@@ -45,6 +47,7 @@ public class GTranslateV2 implements Translate {
 
             @Override
             protected String doInBackground(Void... voids) {
+                HttpURLConnection connection = null;
                 try {
                     // Encode the query for URL
                     String encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString());
@@ -55,27 +58,39 @@ public class GTranslateV2 implements Translate {
 
                     // Create connection
                     URL url = new URL(fullUrl);
-                    HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                    connection = (HttpURLConnection) url.openConnection();
 
-                    // Set request headers
+                    // Set request headers and bounded timeouts
                     connection.setRequestMethod("GET");
+                    connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                    connection.setReadTimeout(READ_TIMEOUT_MS);
                     connection.setRequestProperty("User-Agent", USER_AGENT);
                     connection.setRequestProperty("Accept", ACCEPT);
 
-                    // Read the response
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-                    StringBuilder response = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        response.append(line);
+                    int status = connection.getResponseCode();
+                    if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
+                        throw new java.io.IOException("Google Translate V2 returned HTTP " + status);
                     }
-                    reader.close();
+
+                    // Read the response
+                    StringBuilder response = new StringBuilder();
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            response.append(line);
+                        }
+                    }
 
                     // Parse the JSON response
                     return parseTranslationResponse(response.toString());
                 } catch (Exception e) {
                     error = e;
                     return null;
+                } finally {
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
                 }
             }
 

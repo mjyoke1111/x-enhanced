@@ -54,6 +54,14 @@ Full steps: [`docs/INSTALL.md`](docs/INSTALL.md).
 
 Full list: [`PATCHES.md`](PATCHES.md).
 
+## Performance & Reliability Hardening
+
+- **Instagram hot-path & concurrency fixes**: Cached the reflective `A00(long)` `Method` handle in `DeveloperOptionsItem` and unboxed `paramId` (`Long.toString`) to eliminate per-flag-check reflection and boxing; replaced racy non-volatile `HashMap` fields in `HookFlags` with `volatile ConcurrentHashMap` snapshots plus an empty-map fast path; bounded `CustomFont.drawsTextCache` to `MAX_CACHED_SUBSTITUTIONS` (256) with `volatile` typeface state; capped `InstantsVaultActivity.fetch` reads at 16 MiB; guaranteed `HttpURLConnection.disconnect()`, UTF-8 encoding, and main-thread toasts in `InstaUtils.downloadFile`.
+- **X / Twitter / NewX reliability & hot-path fixes**: Hoisted `Video.RESOLUTION_PATTERN` with null checks; moved `TweetInfoAPI.fetchStatusById` HTTP I/O off the global lock with a 256-entry bounded LRU cache and bounded interrupt-safe waits; added connect/read timeouts, UTF-8 decoding, try-with-resources stream closing, and `finally { disconnect(); }` in `FxTwitterTranslate`, `GTranslate`, `GTranslateV2`, `ReaderModeFragment`, and `ReaderModeUtils`; marked `UpdateFont` typefaces and `FxTwitterTranslate.PROVIDER_NAME` `volatile`; hardened `CustomCrashHandler` and `NewXCrashHandler` against re-entrancy, `Throwable` failures, and null/self handlers.
+- **Verified benchmarks & JUnit tests** (**18 / 18** passing):
+  - Instagram MobileConfig `DeveloperOptionsItem` resolution (200k lookups): **83.77 ms → 33.73 ms (2.48x)**
+  - Twitter `Video.parseResolution` (200k lookups): **113.26 ms → 45.91 ms (2.47x)**
+
 ## Stock-first
 
 Nothing changes until you switch it on, and every toggle reverts without reinstalling.

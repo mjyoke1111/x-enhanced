@@ -105,13 +105,13 @@ public class CustomFont {
     private static volatile boolean active;
 
     /** The stored font file's typeface. Null, and unused, when {@link #systemFontSelected}. */
-    private static Typeface customTypeface;
+    private static volatile Typeface customTypeface;
 
     /**
      * Whether the app is drawn in the system font rather than {@link #customTypeface}. Written
      * once, in {@link #load}, alongside {@link #customTypeface} itself.
      */
-    private static boolean systemFontSelected;
+    private static volatile boolean systemFontSelected;
 
     /** Guards the cache-size check and this flag in {@link #replacementFor}, both racy otherwise. */
     private static final Object substitutionCacheLock = new Object();
@@ -429,7 +429,9 @@ public class CustomFont {
         paint.setTypeface(typeface);
         boolean result = (paint.hasGlyph("A") && paint.hasGlyph("a"))
                 || (paint.hasGlyph("0") && paint.hasGlyph("9"));
-        drawsTextCache.put(typeface, result);
+        if (drawsTextCache.size() < MAX_CACHED_SUBSTITUTIONS) {
+            drawsTextCache.putIfAbsent(typeface, result);
+        }
         return result;
     }
 

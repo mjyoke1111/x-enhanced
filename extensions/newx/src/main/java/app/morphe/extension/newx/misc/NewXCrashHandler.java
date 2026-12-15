@@ -55,6 +55,7 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
     private static final String TRUNCATION_SUFFIX = "\n[text truncated]";
 
     private static volatile boolean installed;
+    private static final ThreadLocal<Boolean> IN_CRASH_HANDLER = new ThreadLocal<>();
 
     private final Context context;
     private final Thread.UncaughtExceptionHandler defaultHandler;
@@ -90,14 +91,19 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
 
     @Override
     public void uncaughtException(Thread thread, Throwable throwable) {
-        try {
-            File report = saveCrashReport(context, throwable);
-            showToast(context, "Piko crash log saved: " + report.getName());
-            showCrashNotification(context, report);
-        } catch (Throwable ignored) {
-            // The original handler must still run even if reporting fails.
+        if (!Boolean.TRUE.equals(IN_CRASH_HANDLER.get())) {
+            IN_CRASH_HANDLER.set(Boolean.TRUE);
+            try {
+                File report = saveCrashReport(context, throwable);
+                showToast(context, "Piko crash log saved: " + report.getName());
+                showCrashNotification(context, report);
+            } catch (Throwable ignored) {
+                // The original handler must still run even if reporting fails.
+            } finally {
+                IN_CRASH_HANDLER.remove();
+            }
         }
-        if (defaultHandler != null) {
+        if (defaultHandler != null && defaultHandler != this) {
             defaultHandler.uncaughtException(thread, throwable);
             return;
         }

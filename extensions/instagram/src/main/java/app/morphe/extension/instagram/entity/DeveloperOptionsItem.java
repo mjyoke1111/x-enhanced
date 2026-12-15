@@ -18,9 +18,10 @@ public class DeveloperOptionsItem {
     private String paramId;
 
     // This class is instantiated for every single MobileConfig flag check hooked by HookFlags
-    // (every feature-flag/A-B-test read anywhere in the app), so Class.forName is cached here -
-    // the class name is fixed, so re-resolving it fresh on every check is pure waste.
+    // (every feature-flag/A-B-test read anywhere in the app), so both the helper Class<?> and
+    // its reflective A00(long) Method handle are cached to avoid per-check reflection churn.
     private static volatile Class<?> universalIdHelperClassCache;
+    private static volatile java.lang.reflect.Method universalIdHelperMethodCache;
 
     public DeveloperOptionsItem(long mobileConfigSpecifier, String universalName, String paramName) {
         this.mobileConfigSpecifier = mobileConfigSpecifier;
@@ -52,8 +53,18 @@ public class DeveloperOptionsItem {
     public String getUniversalId(long mobileConfigSpecifier) {
         try {
             Class<?> universalIdHelperClass = this.getUniversalIdHelperClass();
-            int universalId = (int) new Entity().getMethod(universalIdHelperClass, "A00", new Class[]{long.class}, mobileConfigSpecifier);
-            return String.valueOf(universalId);
+            java.lang.reflect.Method method = universalIdHelperMethodCache;
+            if (method == null || method.getDeclaringClass() != universalIdHelperClass) {
+                try {
+                    method = universalIdHelperClass.getMethod("A00", long.class);
+                } catch (NoSuchMethodException ignored) {
+                    method = universalIdHelperClass.getDeclaredMethod("A00", long.class);
+                    method.setAccessible(true);
+                }
+                universalIdHelperMethodCache = method;
+            }
+            int universalId = (int) method.invoke(null, mobileConfigSpecifier);
+            return Integer.toString(universalId);
         } catch (Exception e){
             PikoUtils.logger(e);
         }
@@ -64,8 +75,8 @@ public class DeveloperOptionsItem {
         try{
             long shifted = mobileConfigSpecifier >>> 16;
             boolean flag = ((mobileConfigSpecifier >>> 62) & 1L) == 1L;
-            Object paramId = flag ? (shifted & 0xffff) : (shifted & 0xfff);
-            return String.valueOf(paramId);
+            long paramId = flag ? (shifted & 0xffffL) : (shifted & 0xfffL);
+            return Long.toString(paramId);
         } catch (Exception e){
             PikoUtils.logger(e);
         }
