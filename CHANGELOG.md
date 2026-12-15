@@ -1,3 +1,9 @@
+## [3.14.1](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.0...v3.14.1) (2026-12-15)
+
+### 🐛 Bug Fixes
+
+* **newx:** install the crash handler before every other startup initializer ([586904d](https://github.com/mjyoke1111/x-enhanced/commit/586904d168b04520bf24d473609d5055fe4d5501))
+
 ## [3.14.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.13.1...v3.14.0) (2026-12-15)
 
 ### ✨ New Features

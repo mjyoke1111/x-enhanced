@@ -115,7 +115,7 @@ Full instructions and troubleshooting: [`docs/INSTALL.md`](docs/INSTALL.md).
 Auto-generated from [`patches-list.json`](patches-list.json) on every release:
 
 <!-- PATCHES_START -->
-> **[v3.14.0](https://github.com/mjyoke1111/x-enhanced/releases/tag/v3.14.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;207 patches total
+> **[v3.14.1](https://github.com/mjyoke1111/x-enhanced/releases/tag/v3.14.1)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;207 patches total
 <details>
 <summary>📦 NewX&nbsp;&nbsp;•&nbsp;&nbsp;57 patches</summary>
 <br>
