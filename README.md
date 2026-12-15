@@ -21,7 +21,7 @@
 
 <p>
   <a href="https://buymeacoffee.com/mjyoke1111"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee" /></a>
-  <a href="https://github.com/mjyoke1111/mjyoke1111-morphe-patches"><img src="https://img.shields.io/badge/all%20sets-one%20source-7C3AED?style=for-the-badge" alt="MJYOKE1111 Patches" /></a>
+  <a href="https://github.com/mjyoke1111/mjyoke-morphe-patches"><img src="https://img.shields.io/badge/all%20sets-one%20source-7C3AED?style=for-the-badge" alt="MJYOKE1111 Patches" /></a>
 </p>
 
 </div>
