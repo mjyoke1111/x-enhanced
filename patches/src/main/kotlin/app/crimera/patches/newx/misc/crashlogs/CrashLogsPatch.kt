@@ -15,11 +15,9 @@ import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.EXTENSION_PACKAGE
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
-import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.util.indexOfFirstInstruction
-import app.morphe.patcher.util.registersUsed
 import com.android.tools.smali.dexlib2.Opcode
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.p0Register
 import app.morphe.patcher.patch.resourceXml
 
 private const val CRASH_HANDLER_DESCRIPTOR = "$EXTENSION_PACKAGE/misc/NewXCrashHandler;"
@@ -85,18 +83,17 @@ val newXCrashLogsPatch =
 
         execute {
             newXInitHook.fingerprint.method.apply {
-                val superIndex = indexOfFirstInstruction(Opcode.INVOKE_SUPER)
-                val contextRegister = getInstruction(superIndex).registersUsed[0]
-
+                // Install the handler at the very top of Application.onCreate. Every feature patch
+                // inserts its own initializer there, and a throw from any of them happens before a
+                // handler installed after invoke-super would ever see it, which is exactly how a
+                // patched build ends up dying with the bare system crash dialog and no log.
                 insertHook(
-                    index = superIndex + 1,
-                    // The old plain insertion left an incoming label on the instruction after the
-                    // hook, so it stays on that instruction.
+                    index = 0,
                     relocateBranchTargets = false,
                 ) {
                     invokeStatic(
                         methodReference("$CRASH_HANDLER_DESCRIPTOR->install(Landroid/content/Context;)V"),
-                        contextRegister,
+                        p0Register,
                     )
                 }
             }
