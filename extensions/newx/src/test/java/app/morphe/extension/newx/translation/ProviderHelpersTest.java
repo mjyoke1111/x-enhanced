@@ -7,13 +7,20 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import app.morphe.extension.newx.translation.TranslatorConfig.CustomProvider;
 import app.morphe.extension.newx.translation.TranslatorConfig.CustomType;
@@ -339,5 +346,358 @@ public final class ProviderHelpersTest {
         assertFalse(TranslationHttp.isRetryableStatus(400));
         assertFalse(TranslationHttp.isRetryableStatus(401));
         assertFalse(TranslationHttp.isRetryableStatus(500));
+    }
+
+    @Test
+    public void googleSupportsNativeBatchAndTranslatesWithBaseCollisionAvoidance() throws Exception {
+        assertTrue(new GoogleProvider().supportsNativeBatch());
+        assertEquals(8, GoogleProvider.MAX_BATCH_ITEMS);
+        assertEquals(1_200, GoogleProvider.MAX_BATCH_CODE_POINTS);
+        assertEquals("<<<", GoogleProvider.BATCH_SENTINEL_PREFIX);
+        assertEquals(">>>", GoogleProvider.BATCH_SENTINEL_SUFFIX);
+
+        List<String> sentQueries = new ArrayList<>();
+        GoogleProvider provider = new GoogleProvider((url, headers, form) -> {
+            sentQueries.add(form.get("q"));
+            return googleJson(
+                    "fr",
+                    "<<< 901101 >>>\n  Token 901001 kept  \n\n"
+                            + "<<<901102>>>\nHello\n\n"
+                            + "<<< 901103 >>>\nHi\n"
+            );
+        });
+
+        List<TranslationResult> results = provider.translateBatch(
+                Arrays.asList("Token 901001 kept", "Bonjour", "Salut"),
+                null,
+                "en"
+        );
+        assertEquals(1, sentQueries.size());
+        assertTrue(sentQueries.get(0).contains("<<<901101>>>\nToken 901001 kept"));
+        assertTrue(sentQueries.get(0).contains("<<<901102>>>\nBonjour"));
+        assertTrue(sentQueries.get(0).contains("<<<901103>>>\nSalut"));
+
+        assertEquals(3, results.size());
+        assertEquals("Token 901001 kept", results.get(0).text);
+        assertEquals("Hello", results.get(1).text);
+        assertEquals("Hi", results.get(2).text);
+        assertEquals("fr", results.get(0).sourceLanguage);
+        assertEquals("fr", results.get(1).sourceLanguage);
+        assertEquals("fr", results.get(2).sourceLanguage);
+    }
+
+    @Test
+    public void googleBatchPartitionsByItemsCodePointsBlanksAndOversized() throws Exception {
+        List<String> sentQueries = new ArrayList<>();
+        GoogleProvider provider = new GoogleProvider((url, headers, form) -> {
+            String q = form.get("q");
+            sentQueries.add(q);
+            if (q.startsWith("<<<")) {
+                List<String> out = new ArrayList<>();
+                String[] parts = q.split("\\n\\n(?=<<<\\d+>>>)");
+                for (String part : parts) {
+                    int nl = part.indexOf('\n');
+                    String header = part.substring(0, nl);
+                    String body = part.substring(nl + 1);
+                    out.add(header + "\nTR:" + body);
+                }
+                return googleJson("es", String.join("\n\n", out));
+            }
+            return googleJson("es", "TR:" + q);
+        });
+
+        assertTrue(provider.translateBatch(Collections.emptyList(), null, "en").isEmpty());
+        assertEquals(0, sentQueries.size());
+        assertEquals(2, provider.translateBatch(Arrays.asList("", "   "), null, "en").size());
+        assertEquals(0, sentQueries.size());
+
+        assertThrows(IOException.class, () -> provider.translateBatch(Collections.singletonList("Hola"), null, ""));
+
+        // 10 items + blank + null + oversized (> 1200 cp) + 2 tail items.
+        List<String> inputs = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            inputs.add("msg-" + i);
+        }
+        inputs.add("   ");
+        inputs.add(null);
+        String oversized = repeatChar('z', 1_300);
+        inputs.add(oversized);
+        inputs.add("tail-0");
+        inputs.add("tail-1");
+
+        List<TranslationResult> results = provider.translateBatch(inputs, null, "en");
+        assertEquals(inputs.size(), results.size());
+        // Sub-batches: [msg-0..7] (batched), [msg-8] (single), [oversized] (single), [tail-0..1] (batched).
+        assertEquals(4, sentQueries.size());
+        assertTrue(sentQueries.get(0).contains("<<<901001>>>"));
+        assertFalse(sentQueries.get(1).contains("<<<"));
+        assertFalse(sentQueries.get(2).contains("<<<"));
+        assertTrue(sentQueries.get(3).contains("<<<901001>>>"));
+
+        for (int i = 0; i < 9; i++) {
+            assertEquals("TR:msg-" + i, results.get(i).text);
+        }
+        assertEquals("   ", results.get(9).text);
+        assertEquals("", results.get(10).text);
+        assertEquals("TR:" + oversized, results.get(11).text);
+        assertEquals("TR:tail-0", results.get(12).text);
+        assertEquals("TR:tail-1", results.get(13).text);
+
+        // Verify 1,200 code-point sub-batch cap splits [700, 700, 400] into [700] and [700, 400].
+        sentQueries.clear();
+        String cp700a = repeatChar('a', 700);
+        String cp700b = repeatChar('b', 700);
+        String cp400c = repeatChar('c', 400);
+        List<TranslationResult> cpResults = provider.translateBatch(
+                Arrays.asList(cp700a, cp700b, cp400c),
+                null,
+                "en"
+        );
+        assertEquals(2, sentQueries.size());
+        assertFalse(sentQueries.get(0).contains("<<<"));
+        assertTrue(sentQueries.get(1).contains("<<<901001>>>"));
+        assertEquals("TR:" + cp700a, cpResults.get(0).text);
+        assertEquals("TR:" + cp700b, cpResults.get(1).text);
+        assertEquals("TR:" + cp400c, cpResults.get(2).text);
+    }
+
+    @Test
+    public void googleBatchRepairsOnlyUntranslatedPiecesAndStopsRepairsOn429() throws Exception {
+        List<String> queries = new ArrayList<>();
+        GoogleProvider partialRepairProvider = new GoogleProvider((url, headers, form) -> {
+            String q = form.get("q");
+            queries.add(q);
+            if (queries.size() == 1) {
+                return googleJson(
+                        "fr",
+                        "<<<901001>>>\nHello\n\n<<<901002>>>\nこんにちは\n\n<<<901003>>>\nThank you"
+                );
+            }
+            return googleJson("ja", "Good afternoon");
+        });
+
+        List<TranslationResult> repaired = partialRepairProvider.translateBatch(
+                Arrays.asList("Bonjour", "Salut こんにちは", "Merci"),
+                "fr",
+                "en"
+        );
+        assertEquals(2, queries.size());
+        assertEquals("Salut こんにちは", queries.get(1));
+        assertEquals("Hello", repaired.get(0).text);
+        assertEquals("fr", repaired.get(0).sourceLanguage);
+        assertEquals("Good afternoon", repaired.get(1).text);
+        assertEquals("ja", repaired.get(1).sourceLanguage);
+        assertEquals("Thank you", repaired.get(2).text);
+        assertEquals("fr", repaired.get(2).sourceLanguage);
+
+        // When single-item repair hits 429, stop repairing remaining pieces and keep batch output.
+        List<String> rateLimitedQueries = new ArrayList<>();
+        GoogleProvider rateLimitedProvider = new GoogleProvider((url, headers, form) -> {
+            String q = form.get("q");
+            rateLimitedQueries.add(q);
+            if (rateLimitedQueries.size() == 1) {
+                return googleJson(
+                        "zh-CN",
+                        "<<<901001>>>\nGood\n\n<<<901002>>>\n世界 ทดสอบ\n\n<<<901003>>>\n你好世界"
+                );
+            }
+            throw new TranslationHttp.HttpStatusException(429, -1L, "too many requests");
+        });
+
+        List<TranslationResult> rateLimitedResults = rateLimitedProvider.translateBatch(
+                Arrays.asList("好", "世界 ทดสอบ", "你好世界"),
+                "zh-CN",
+                "en"
+        );
+        assertEquals(2, rateLimitedQueries.size());
+        assertEquals("Good", rateLimitedResults.get(0).text);
+        assertEquals("世界 ทดสอบ", rateLimitedResults.get(1).text);
+        assertEquals("你好世界", rateLimitedResults.get(2).text);
+    }
+
+    @Test
+    public void googleBatchSeparatesMixedScriptsWhenSourceIsAuto() throws Exception {
+        assertEquals("JA_KANA", GoogleProvider.dominantScriptBucket("今日は日本語をテスト"));
+        assertEquals("HAN", GoogleProvider.dominantScriptBucket("今天测试纯中文句子"));
+        assertEquals("LATIN", GoogleProvider.dominantScriptBucket("Hola mundo"));
+        assertEquals("HANGUL", GoogleProvider.dominantScriptBucket("안녕하세요"));
+
+        Map<String, String> translated = new HashMap<>();
+        translated.put("今日はテスト", "Today is a test");
+        translated.put("ありがとう", "Thank you");
+        translated.put("Hola mundo", "Hello world");
+        translated.put("Adiós", "Goodbye");
+        translated.put("纯中文句子", "Pure Chinese sentence");
+
+        List<String> queries = new ArrayList<>();
+        GoogleProvider provider = new GoogleProvider((url, headers, form) -> {
+            String q = form.get("q");
+            queries.add(q);
+            if (q.startsWith("<<<")) {
+                List<String> out = new ArrayList<>();
+                for (String part : q.split("\\n\\n(?=<<<\\d+>>>)")) {
+                    int nl = part.indexOf('\n');
+                    String body = part.substring(nl + 1);
+                    out.add(part.substring(0, nl) + "\n" + translated.get(body));
+                }
+                return googleJson("auto", String.join("\n\n", out));
+            }
+            return googleJson("auto", translated.get(q));
+        });
+
+        List<TranslationResult> results = provider.translateBatch(
+                Arrays.asList("今日はテスト", "Hola mundo", "纯中文句子", "ありがとう", "Adiós"),
+                null,
+                "en"
+        );
+        // 3 script buckets: JA_KANA (2 batched), LATIN (2 batched), HAN (1 single).
+        assertEquals(3, queries.size());
+        assertTrue(queries.get(0).contains("今日はテスト") && queries.get(0).contains("ありがとう"));
+        assertFalse(queries.get(0).contains("Hola"));
+        assertTrue(queries.get(1).contains("Hola mundo") && queries.get(1).contains("Adiós"));
+        assertEquals("纯中文句子", queries.get(2));
+        assertEquals("Today is a test", results.get(0).text);
+        assertEquals("Hello world", results.get(1).text);
+        assertEquals("Pure Chinese sentence", results.get(2).text);
+        assertEquals("Thank you", results.get(3).text);
+        assertEquals("Goodbye", results.get(4).text);
+    }
+
+    @Test
+    public void googleBatchFallsBackToSingleCallsOnMalformedReorderedOrEmptySentinels() throws Exception {
+        String[] badResponses = {
+                // Reordered markers
+                "<<<901002>>>\nWorld\n\n<<<901001>>>\nHello",
+                // Missing second marker
+                "<<<901001>>>\nHello World",
+                // Duplicated marker
+                "<<<901001>>>\nA\n\n<<<901001>>>\nB\n\n<<<901002>>>\nC",
+                // Empty first piece
+                "<<<901001>>>\n\n<<<901002>>>\nWorld"
+        };
+
+        for (String badResponse : badResponses) {
+            List<String> queries = new ArrayList<>();
+            GoogleProvider provider = new GoogleProvider((url, headers, form) -> {
+                String q = form.get("q");
+                queries.add(q);
+                if (queries.size() == 1) {
+                    return googleJson("es", badResponse);
+                }
+                return googleJson("es", "SINGLE:" + q);
+            });
+
+            List<TranslationResult> results = provider.translateBatch(
+                    Arrays.asList("Hola", "Mundo"),
+                    null,
+                    "en"
+            );
+            assertEquals(3, queries.size());
+            assertEquals("SINGLE:Hola", results.get(0).text);
+            assertEquals("SINGLE:Mundo", results.get(1).text);
+        }
+    }
+
+    @Test
+    public void googleParallelLineRepairCapsAtFourAndShortCircuitsOn429() throws Exception {
+        // 6 missed lines failing batch repair -> max 4 individual repairs, running concurrently.
+        AtomicInteger totalCalls = new AtomicInteger();
+        AtomicInteger activeParallel = new AtomicInteger();
+        AtomicInteger maxConcurrent = new AtomicInteger();
+        CountDownLatch twoConcurrent = new CountDownLatch(2);
+
+        GoogleProvider parallelProvider = new GoogleProvider((url, headers, form) -> {
+            int call = totalCalls.incrementAndGet();
+            String q = form.get("q");
+            if (call == 1) {
+                return googleSentenceJson(
+                        "zh-CN",
+                        "✅ 一\n", "✅ 一\n",
+                        "✅ 二\n", "✅ 二\n",
+                        "✅ 三\n", "✅ 三\n",
+                        "✅ 四\n", "✅ 四\n",
+                        "✅ 五\n", "✅ 五\n",
+                        "✅ 六", "✅ 六"
+                );
+            }
+            if (call == 2) {
+                // Batch repair leaves all 6 untranslated so individual parallel repairs kick in.
+                return googleJson("zh-CN", "一\n\n二\n\n三\n\n四\n\n五\n\n六");
+            }
+            int active = activeParallel.incrementAndGet();
+            maxConcurrent.accumulateAndGet(active, Math::max);
+            try {
+                twoConcurrent.countDown();
+                twoConcurrent.await(2, TimeUnit.SECONDS);
+                return googleJson("zh-CN", "EN:" + q);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(interrupted);
+            } finally {
+                activeParallel.decrementAndGet();
+            }
+        });
+
+        TranslationResult parallelResult = parallelProvider.translateText(
+                "✅ 一\n✅ 二\n✅ 三\n✅ 四\n✅ 五\n✅ 六",
+                null,
+                "en"
+        );
+        // 1 initial + 1 batch repair + at most 4 individual repairs.
+        assertEquals(6, totalCalls.get());
+        assertTrue("Expected concurrent repairs >= 2, got " + maxConcurrent.get(), maxConcurrent.get() >= 2);
+        assertEquals("✅ EN:一\n✅ EN:二\n✅ EN:三\n✅ EN:四\n✅ 五\n✅ 六", parallelResult.text);
+
+        // Short-circuit on HTTP 429 during parallel individual repairs without throwing or hanging.
+        AtomicInteger calls429 = new AtomicInteger();
+        GoogleProvider rateLimitedRepair = new GoogleProvider((url, headers, form) -> {
+            int call = calls429.incrementAndGet();
+            if (call == 1) {
+                return googleSentenceJson(
+                        "zh-CN",
+                        "✅ 甲\n", "✅ 甲\n",
+                        "✅ 乙\n", "✅ 乙\n",
+                        "✅ 丙", "✅ 丙"
+                );
+            }
+            if (call == 2) {
+                return googleJson("zh-CN", "甲\n\n乙\n\n丙");
+            }
+            throw new TranslationHttp.HttpStatusException(429, -1L, "rate limit");
+        });
+
+        TranslationResult shortCircuitResult = rateLimitedRepair.translateText("✅ 甲\n✅ 乙\n✅ 丙", null, "en");
+        assertEquals("✅ 甲\n✅ 乙\n✅ 丙", shortCircuitResult.text);
+    }
+
+    private static String googleJson(String src, String trans) {
+        try {
+            return new JSONObject()
+                    .put("src", src)
+                    .put("sentences", new JSONArray().put(new JSONObject().put("trans", trans)))
+                    .toString();
+        } catch (JSONException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static String googleSentenceJson(String src, String... origAndTransPairs) {
+        try {
+            JSONArray sentences = new JSONArray();
+            for (int i = 0; i < origAndTransPairs.length; i += 2) {
+                sentences.put(new JSONObject()
+                        .put("orig", origAndTransPairs[i])
+                        .put("trans", origAndTransPairs[i + 1]));
+            }
+            return new JSONObject().put("src", src).put("sentences", sentences).toString();
+        } catch (JSONException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static String repeatChar(char c, int count) {
+        char[] chars = new char[count];
+        Arrays.fill(chars, c);
+        return new String(chars);
     }
 }

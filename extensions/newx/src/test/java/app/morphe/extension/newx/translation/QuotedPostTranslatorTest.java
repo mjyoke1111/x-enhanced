@@ -2,22 +2,34 @@ package app.morphe.extension.newx.translation;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.os.Looper;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import app.morphe.extension.crimera.settings.SettingsRegistry;
+import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.BooleanSetting;
 
 /** Guards quoted-post auto-translation enablement, script gating, caching, and bilingual mode. */
@@ -27,11 +39,22 @@ public final class QuotedPostTranslatorTest {
     @Before
     public void setUp() throws ReflectiveOperationException {
         TranslationCache.clear();
+        QuotedPostTranslator.clearStates();
+        PostTranslator.clearProviderCooldownsForTest();
+        PostTranslator.composeBridgeForTest = null;
+        QuotedPostTranslator.quotedResultBuilderForTest = null;
+        Utils.reset();
         clearTestSettings();
     }
 
     @After
     public void tearDown() throws ReflectiveOperationException {
+        Utils.reset();
+        PostTranslator.composeBridgeForTest = null;
+        QuotedPostTranslator.quotedResultBuilderForTest = null;
+        PostTranslator.clearProviderCooldownsForTest();
+        QuotedPostTranslator.clearStates();
+        TranslationCache.clear();
         clearTestSettings();
     }
 
@@ -172,6 +195,169 @@ public final class QuotedPostTranslatorTest {
         );
     }
 
+    @Test
+    public void lookupCachedQuotedTextHitsFallbackProvider() {
+        TranslationProvider google = new GoogleProvider();
+        TranslationProvider bing = new BingProvider();
+        TranslationCache.put(bing, null, "en", "これは引用ポストです", new TranslationResult("Bing quote", "ja"));
+
+        assertEquals(
+                "Bing quote",
+                QuotedPostTranslator.lookupCachedQuotedText(google, "これは引用ポストです", "en", false)
+        );
+        assertEquals(
+                "Bing quote\n\nこれは引用ポストです",
+                QuotedPostTranslator.lookupCachedQuotedText(google, "これは引用ポストです", "en", true)
+        );
+    }
+
+    @Test
+    public void translateQuotedPostCacheHitSkipsCreatingNullStateHolder() throws ReflectiveOperationException {
+        putBooleanSetting(PostTranslator.AUTO_SETTING, true);
+        putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, true);
+
+        TranslationProvider stubGoogle = new GoogleProvider();
+        PostTranslator.googleProviderForTest = stubGoogle;
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            String target = PostTranslator.resolveTargetLanguage();
+            TranslationCache.put(
+                    stubGoogle, null, target, "これは引用ポストです", new TranslationResult("Cached quote", "ja")
+            );
+
+            List<Object> createdInitialValues = new ArrayList<>();
+            PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(createdInitialValues);
+            QuotedPostTranslator.quotedResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                    new QuotedPostTranslator.QuotedResult(display, "RANGE", "ENTITIES");
+
+            Object res = QuotedPostTranslator.translateQuotedPost("これは引用ポストです", null, null);
+            assertTrue(res instanceof QuotedPostTranslator.QuotedResult);
+            assertEquals("Cached quote", ((QuotedPostTranslator.QuotedResult) res).text);
+
+            // First created state may be the quoted epoch Long; the post state itself must be non-null QuotedResult.
+            assertFalse(createdInitialValues.contains(null));
+            assertTrue(createdInitialValues.stream().anyMatch(v -> v instanceof QuotedPostTranslator.QuotedResult));
+        } finally {
+            Locale.setDefault(previous);
+        }
+    }
+
+    @Test
+    public void runQuotedTranslationChecksCacheBeforePlatformClassifier() {
+        AtomicInteger classifierLookups = new AtomicInteger();
+        Context spyContext = new ContextWrapper(RuntimeEnvironment.getApplication()) {
+            @Override
+            public Object getSystemService(String name) {
+                if (Context.TEXT_CLASSIFICATION_SERVICE.equals(name)) {
+                    classifierLookups.incrementAndGet();
+                }
+                return super.getSystemService(name);
+            }
+        };
+        Utils.setContext(spyContext);
+
+        PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(new ArrayList<>());
+        QuotedPostTranslator.quotedResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                new QuotedPostTranslator.QuotedResult(display, "RANGE", "ENTITIES");
+
+        TranslationProvider stubGoogle = stubProvider("google", "ja", new AtomicInteger(), t -> "G:" + t);
+        TranslationProvider stubBing = stubProvider("bing", "ja", new AtomicInteger(), t -> "B:" + t);
+        PostTranslator.googleProviderForTest = stubGoogle;
+        PostTranslator.bingProviderForTest = stubBing;
+
+        // 1. Cache hit (even on Bing fallback) must skip platform classifier IPC completely.
+        TranslationCache.put(stubBing, null, "en", "これは引用です", new TranslationResult("From Bing", "ja"));
+        QuotedPostTranslator.runQuotedTranslationForTest(
+                stubGoogle,
+                "これは引用です",
+                "これは引用です",
+                null,
+                null,
+                "en",
+                Collections.emptySet(),
+                false
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(0, classifierLookups.get());
+
+        // 2. Cache miss invokes the platform classifier off the UI thread.
+        QuotedPostTranslator.runQuotedTranslationForTest(
+                stubGoogle,
+                "未キャッシュの文章です",
+                "未キャッシュの文章です",
+                null,
+                null,
+                "en",
+                Collections.emptySet(),
+                false
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(1, classifierLookups.get());
+    }
+
+    @Test
+    public void onPrefetchedTranslationUpdatesWaitingStateHolderAcrossFallback() {
+        PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(new ArrayList<>());
+        QuotedPostTranslator.quotedResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                new QuotedPostTranslator.QuotedResult(display, "RANGE", "ENTITIES");
+
+        TranslationProvider stubGoogle = stubProvider("google", "ja", new AtomicInteger(), t -> t);
+        TranslationProvider stubBing = stubProvider("bing", "ja", new AtomicInteger(), t -> t);
+        PostTranslator.googleProviderForTest = stubGoogle;
+        PostTranslator.bingProviderForTest = stubBing;
+
+        Object waitingHolder = QuotedPostTranslator.registerWaitingStateForTest(
+                stubGoogle,
+                "これは引用です",
+                "en",
+                false,
+                "これは引用です",
+                null,
+                null
+        );
+        assertNull(PostTranslator.readComposeStateValue(waitingHolder));
+
+        QuotedPostTranslator.onPrefetchedTranslation(
+                stubBing,
+                "これは引用です",
+                "en",
+                new TranslationResult("Prefetched Bing Quote", "ja")
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+
+        Object updated = PostTranslator.readComposeStateValue(waitingHolder);
+        assertNotNull(updated);
+        assertTrue(updated instanceof QuotedPostTranslator.QuotedResult);
+        assertEquals("Prefetched Bing Quote", ((QuotedPostTranslator.QuotedResult) updated).text);
+    }
+
+    private static final class InMemoryComposeBridge implements PostTranslator.ComposeBridgeForTest {
+        private final List<Object> createdInitialValues;
+
+        InMemoryComposeBridge(List<Object> createdInitialValues) {
+            this.createdInitialValues = createdInitialValues;
+        }
+
+        @Override
+        public Object createState(Object initialValue) {
+            createdInitialValues.add(initialValue);
+            return new AtomicReference<>(initialValue);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public Object readState(Object holder) {
+            return ((AtomicReference<Object>) holder).get();
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public void writeState(Object holder, Object value) {
+            ((AtomicReference<Object>) holder).set(value);
+        }
+    }
+
     private interface TextMapper {
         String map(String input);
     }
@@ -218,6 +404,8 @@ public final class QuotedPostTranslatorTest {
     private static void clearTestSettings() throws ReflectiveOperationException {
         Map<String, Object> map = settings();
         map.remove(PostTranslator.AUTO_SETTING);
+        map.remove(PostTranslator.BILINGUAL_SETTING);
+        map.remove(PostTranslator.FALLBACK_GOOGLE_SETTING);
         map.remove(QuotedPostTranslator.QUOTED_AUTO_SETTING);
     }
 

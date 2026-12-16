@@ -16,6 +16,8 @@ import java.util.Map;
 public final class BingProvider implements TranslationProvider {
     static final String TRANSLATE_ENDPOINT =
             "https://edge.microsoft.com/translate/translatetext";
+    static final int MAX_BATCH_ITEMS = 15;
+    static final int MAX_BATCH_CHARS = 4_000;
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
@@ -82,10 +84,42 @@ public final class BingProvider implements TranslationProvider {
             throw new IOException("Unsupported Bing target language: " + targetLanguage);
         }
         String source = bingSource(sourceHint);
-        JSONArray body = buildRequestBody(texts);
 
+        List<TranslationResult> allResults = new ArrayList<>(texts.size());
+        List<String> chunk = new ArrayList<>(Math.min(texts.size(), MAX_BATCH_ITEMS));
+        int chunkChars = 0;
+
+        for (String rawItem : texts) {
+            String item = rawItem == null ? "" : rawItem;
+            int itemChars = item.length();
+            if (!chunk.isEmpty()
+                    && (chunk.size() >= MAX_BATCH_ITEMS || chunkChars + itemChars > MAX_BATCH_CHARS)) {
+                allResults.addAll(executeBatchChunk(source, target, chunk));
+                chunk.clear();
+                chunkChars = 0;
+            }
+            chunk.add(item);
+            chunkChars += itemChars;
+            if (itemChars > MAX_BATCH_CHARS) {
+                allResults.addAll(executeBatchChunk(source, target, chunk));
+                chunk.clear();
+                chunkChars = 0;
+            }
+        }
+        if (!chunk.isEmpty()) {
+            allResults.addAll(executeBatchChunk(source, target, chunk));
+        }
+        return allResults;
+    }
+
+    private List<TranslationResult> executeBatchChunk(
+            String source,
+            String target,
+            List<String> chunk
+    ) throws IOException {
+        JSONArray body = buildRequestBody(chunk);
         String response = executeRequest(source, target, body);
-        return parseBatchResponse(response, texts.size());
+        return parseBatchResponse(response, chunk.size());
     }
 
     @Override

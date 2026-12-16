@@ -40,21 +40,24 @@ public final class QuotedPostTranslator {
     private static volatile Object quotedEpochState;
     private static final AtomicLong QUOTED_EPOCH = new AtomicLong();
     private static final Object QUOTED_SKIPPED = new Object();
+    static volatile QuotedResultBuilderForTest quotedResultBuilderForTest;
 
     private static final LinkedHashMap<String, Object> QUOTED_STATES =
-            new LinkedHashMap<String, Object>(64, 0.75f, true) {
+            new LinkedHashMap<String, Object>(128, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Object> eldest) {
-                    return size() > 256;
+                    return size() > 512;
                 }
             };
     private static final Set<String> QUOTED_IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private static final Map<Object, QuotedOriginal> ORIGINAL_BUNDLES =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Object, QuotedOriginal> WAITING_QUOTED_ORIGINALS =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static final ThreadPoolExecutor QUOTED_EXECUTOR = new ThreadPoolExecutor(
-            2,
-            2,
+            4,
+            4,
             30L,
             TimeUnit.SECONDS,
             new BoundedLifoQueue(QUOTED_QUEUE_CAPACITY),
@@ -90,6 +93,7 @@ public final class QuotedPostTranslator {
             QUOTED_STATES.clear();
         }
         QUOTED_IN_FLIGHT.clear();
+        WAITING_QUOTED_ORIGINALS.clear();
         long nextEpoch = QUOTED_EPOCH.incrementAndGet();
         Object epochHolder = quotedEpochState;
         if (epochHolder != null) {
@@ -132,7 +136,7 @@ public final class QuotedPostTranslator {
                 Object existingEpoch = quotedEpochState;
                 if (existingEpoch != null) {
                     try {
-                        PostTranslator.readComposeState(existingEpoch);
+                        PostTranslator.readComposeStateValue(existingEpoch);
                     } catch (RuntimeException ignored) {
                     }
                 }
@@ -155,28 +159,49 @@ public final class QuotedPostTranslator {
             TranslationProvider provider = PostTranslator.inlineTextProvider();
             boolean bilingual = PostTranslator.bilingualEnabled();
             String stateKey = quotedStateKey(provider, target, bilingual, visible);
-            Object stateHolder = getOrCreateState(stateKey);
-            Object current = PostTranslator.readComposeState(stateHolder);
-            if (current == QUOTED_SKIPPED) {
-                return wasTranslated ? new QuotedResult(origText, origRange, origEntities) : null;
-            }
-            if (current instanceof FailedEntry failed) {
-                if (System.currentTimeMillis() - failed.failedAtMs < RETRY_TTL_MS) {
+
+            Object stateHolder = getExistingState(stateKey);
+            if (stateHolder != null) {
+                Object current = PostTranslator.readComposeStateValue(stateHolder);
+                if (current == QUOTED_SKIPPED) {
                     return wasTranslated ? new QuotedResult(origText, origRange, origEntities) : null;
                 }
-            } else if (current instanceof QuotedResult ready) {
-                return ready;
-            }
-
-            String cachedDisplay = lookupCachedQuotedText(provider, visible, target, bilingual);
-            if (cachedDisplay != null) {
-                return buildTranslatedResult(cachedDisplay, origText, origRange, origEntities);
+                if (current instanceof FailedEntry failed) {
+                    if (System.currentTimeMillis() - failed.failedAtMs < RETRY_TTL_MS) {
+                        return wasTranslated ? new QuotedResult(origText, origRange, origEntities) : null;
+                    }
+                } else if (current instanceof QuotedResult ready) {
+                    return ready;
+                }
+                String cachedDisplay = lookupCachedQuotedText(provider, visible, target, bilingual, excluded);
+                if (cachedDisplay != null) {
+                    QuotedResult ready = buildTranslatedResult(cachedDisplay, origText, origRange, origEntities);
+                    PostTranslator.postWriteComposeState(stateHolder, ready);
+                    return ready;
+                }
+                WAITING_QUOTED_ORIGINALS.put(stateHolder, new QuotedOriginal(origText, origRange, origEntities));
+                PostTranslator.readComposeStateValue(stateHolder);
+            } else {
+                String cachedDisplay = lookupCachedQuotedText(provider, visible, target, bilingual, excluded);
+                if (cachedDisplay != null) {
+                    QuotedResult ready = buildTranslatedResult(cachedDisplay, origText, origRange, origEntities);
+                    stateHolder = getOrCreateState(stateKey, ready);
+                    Object existing = PostTranslator.readComposeStateValue(stateHolder);
+                    if (existing == null || existing instanceof FailedEntry) {
+                        PostTranslator.postWriteComposeState(stateHolder, ready);
+                    }
+                    return ready;
+                }
+                stateHolder = getOrCreateState(stateKey, null);
+                WAITING_QUOTED_ORIGINALS.put(stateHolder, new QuotedOriginal(origText, origRange, origEntities));
+                PostTranslator.readComposeStateValue(stateHolder);
             }
 
             if (QUOTED_IN_FLIGHT.add(stateKey)) {
+                final Object targetHolder = stateHolder;
                 QUOTED_EXECUTOR.execute(new QuotedTask(stateKey, () -> runQuotedTranslation(
                         stateKey,
-                        stateHolder,
+                        targetHolder,
                         provider,
                         visible,
                         origText,
@@ -249,15 +274,114 @@ public final class QuotedPostTranslator {
             String targetLanguage,
             boolean bilingual
     ) {
-        TranslationResult cached = TranslationCache.get(provider, null, targetLanguage, visibleText);
-        if (cached == null) return null;
-        if (cached.sourceLanguage != null
-                && TranslatorConfig.sameTranslationLanguage(cached.sourceLanguage, targetLanguage)) {
+        return lookupCachedQuotedText(
+                provider,
+                visibleText,
+                targetLanguage,
+                bilingual,
+                TranslatorConfig.shared().excludedLanguages()
+        );
+    }
+
+    @Nullable
+    static String lookupCachedQuotedText(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage,
+            boolean bilingual,
+            Set<String> excluded
+    ) {
+        TranslationCache.CachedHit hit = TranslationCache.getWithFallbacks(
+                provider,
+                PostTranslator.fallbackProvidersFor(provider),
+                null,
+                targetLanguage,
+                visibleText
+        );
+        return hit == null ? null : formatQuotedResultIfValid(
+                hit.result, visibleText, targetLanguage, bilingual, excluded
+        );
+    }
+
+    @Nullable
+    private static String formatQuotedResultIfValid(
+            @Nullable TranslationResult result,
+            String visibleText,
+            String targetLanguage,
+            boolean bilingual,
+            Set<String> excluded
+    ) {
+        if (result == null) return null;
+        if (result.sourceLanguage != null
+                && (TranslatorConfig.sameTranslationLanguage(result.sourceLanguage, targetLanguage)
+                || TranslatorConfig.isLanguageExcluded(result.sourceLanguage, excluded))) {
             return null;
         }
-        if (cached.text == null || cached.text.trim().isEmpty()) return null;
-        if (ArticleTranslator.normalizedEquals(visibleText, cached.text)) return null;
-        return PostTranslator.formatBilingual(cached.text, visibleText, bilingual);
+        if (result.text == null || result.text.trim().isEmpty()) return null;
+        if (ArticleTranslator.normalizedEquals(visibleText, result.text)) return null;
+        return PostTranslator.formatBilingual(result.text, visibleText, bilingual);
+    }
+
+    static boolean isCachedOrInFlight(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage,
+            boolean bilingual
+    ) {
+        if (visibleText == null || visibleText.trim().isEmpty()) return true;
+        String stateKey = quotedStateKey(provider, targetLanguage, bilingual, visibleText);
+        if (QUOTED_IN_FLIGHT.contains(stateKey)) return true;
+        Object holder = getExistingState(stateKey);
+        if (holder != null) {
+            try {
+                Object current = PostTranslator.readComposeStateValue(holder);
+                if (current == QUOTED_SKIPPED || current instanceof QuotedResult) {
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return TranslationCache.getWithFallbacks(
+                provider,
+                PostTranslator.fallbackProvidersFor(provider),
+                null,
+                targetLanguage,
+                visibleText
+        ) != null;
+    }
+
+    static void onPrefetchedTranslation(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage,
+            TranslationResult result
+    ) {
+        if (provider == null || visibleText == null || targetLanguage == null || result == null) {
+            return;
+        }
+        boolean bilingual = PostTranslator.bilingualEnabled();
+        Object stateHolder = getExistingState(quotedStateKey(provider, targetLanguage, bilingual, visibleText));
+        if (stateHolder == null) {
+            TranslationProvider primary = PostTranslator.inlineTextProvider();
+            if (primary != null && !primary.id().equals(provider.id())) {
+                stateHolder = getExistingState(quotedStateKey(primary, targetLanguage, bilingual, visibleText));
+            }
+        }
+        if (stateHolder == null) return;
+
+        Set<String> excluded = TranslatorConfig.shared().excludedLanguages();
+        String displayText = formatQuotedResultIfValid(
+                result, visibleText, targetLanguage, bilingual, excluded
+        );
+        Object payload;
+        if (displayText == null) {
+            payload = QUOTED_SKIPPED;
+        } else {
+            QuotedOriginal orig = WAITING_QUOTED_ORIGINALS.get(stateHolder);
+            if (orig == null) return;
+            payload = buildTranslatedResult(displayText, orig.text, orig.displayTextRange, orig.entityList);
+        }
+        postQuotedStateIfPending(stateHolder, payload);
     }
 
     /**
@@ -300,6 +424,14 @@ public final class QuotedPostTranslator {
             @Nullable Object origRange,
             @Nullable Object origEntities
     ) {
+        QuotedResultBuilderForTest testBuilder = quotedResultBuilderForTest;
+        if (testBuilder != null) {
+            QuotedResult built = testBuilder.build(displayText, origText, origRange, origEntities);
+            if (built.entityList != null) {
+                ORIGINAL_BUNDLES.put(built.entityList, new QuotedOriginal(origText, origRange, origEntities));
+            }
+            return built;
+        }
         int cpCount = displayText.codePointCount(0, displayText.length());
         Object newRange = createDisplayTextRange(0, cpCount);
         Object newEntities = PostEntitySpanner.respanEntityList(displayText, origEntities);
@@ -307,6 +439,91 @@ public final class QuotedPostTranslator {
             ORIGINAL_BUNDLES.put(newEntities, new QuotedOriginal(origText, origRange, origEntities));
         }
         return new QuotedResult(displayText, newRange, newEntities);
+    }
+
+    static void runQuotedTranslationForTest(
+            TranslationProvider provider,
+            String visibleText,
+            String origText,
+            @Nullable Object origRange,
+            @Nullable Object origEntities,
+            String targetLanguage,
+            Set<String> excluded,
+            boolean bilingual
+    ) {
+        String stateKey = quotedStateKey(provider, targetLanguage, bilingual, visibleText);
+        Object stateHolder = getOrCreateState(stateKey, null);
+        QUOTED_IN_FLIGHT.add(stateKey);
+        runQuotedTranslation(
+                stateKey,
+                stateHolder,
+                provider,
+                visibleText,
+                origText,
+                origRange,
+                origEntities,
+                targetLanguage,
+                excluded,
+                bilingual
+        );
+    }
+
+    static Object registerWaitingStateForTest(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage,
+            boolean bilingual,
+            String origText,
+            @Nullable Object origRange,
+            @Nullable Object origEntities
+    ) {
+        String stateKey = quotedStateKey(provider, targetLanguage, bilingual, visibleText);
+        Object holder = getOrCreateState(stateKey, null);
+        WAITING_QUOTED_ORIGINALS.put(holder, new QuotedOriginal(origText, origRange, origEntities));
+        return holder;
+    }
+
+    private static void postQuotedState(Object stateHolder, @Nullable Object payload) {
+        try {
+            Looper looper = Looper.getMainLooper();
+            if (looper != null && mainHandler().post(() -> {
+                try {
+                    PostTranslator.writeComposeStateValue(stateHolder, payload);
+                } catch (RuntimeException exception) {
+                    NewXLogger.printException(() -> "Failed to publish NewX quoted-post translation", exception);
+                }
+            })) {
+                return;
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+        }
+        if (quotedResultBuilderForTest != null || PostTranslator.composeBridgeForTest != null) {
+            PostTranslator.writeComposeStateValue(stateHolder, payload);
+        }
+    }
+
+    private static void postQuotedStateIfPending(Object stateHolder, @Nullable Object payload) {
+        try {
+            Looper looper = Looper.getMainLooper();
+            if (looper != null && mainHandler().post(() -> {
+                try {
+                    Object current = PostTranslator.readComposeStateValue(stateHolder);
+                    if (current == null || current instanceof FailedEntry) {
+                        PostTranslator.writeComposeStateValue(stateHolder, payload);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            })) {
+                return;
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+        }
+        if (quotedResultBuilderForTest != null || PostTranslator.composeBridgeForTest != null) {
+            Object current = PostTranslator.readComposeStateValue(stateHolder);
+            if (current == null || current instanceof FailedEntry) {
+                PostTranslator.writeComposeStateValue(stateHolder, payload);
+            }
+        }
     }
 
     private static void runQuotedTranslation(
@@ -322,40 +539,41 @@ public final class QuotedPostTranslator {
             boolean bilingual
     ) {
         try {
+            TranslationCache.CachedHit cachedHit = TranslationCache.getWithFallbacks(
+                    provider,
+                    PostTranslator.fallbackProvidersFor(provider),
+                    null,
+                    targetLanguage,
+                    visibleText
+            );
+            if (cachedHit != null) {
+                String cachedDisplay = formatQuotedResultIfValid(
+                        cachedHit.result, visibleText, targetLanguage, bilingual, excluded
+                );
+                Object payload = cachedDisplay == null
+                        ? QUOTED_SKIPPED
+                        : buildTranslatedResult(cachedDisplay, origText, origRange, origEntities);
+                postQuotedState(stateHolder, payload);
+                return;
+            }
+
             // Confirm on-device off the UI thread so same-script target/excluded text avoids network calls.
             String platformDetected = LanguageDetector.detectWithPlatformClassifier(visibleText);
             if (platformDetected != null
                     && !TranslatorConfig.hasDistinctForeignScript(visibleText, targetLanguage, excluded)
                     && (TranslatorConfig.sameTranslationLanguage(platformDetected, targetLanguage)
                     || TranslatorConfig.isLanguageExcluded(platformDetected, excluded))) {
-                mainHandler().post(() -> {
-                    try {
-                        PostTranslator.writeComposeState(stateHolder, QUOTED_SKIPPED);
-                    } catch (RuntimeException ignored) {
-                    }
-                });
+                postQuotedState(stateHolder, QUOTED_SKIPPED);
                 return;
             }
             String displayText = translateQuotedText(provider, visibleText, targetLanguage, excluded, bilingual);
             Object payload = displayText == null
                     ? QUOTED_SKIPPED
                     : buildTranslatedResult(displayText, origText, origRange, origEntities);
-            mainHandler().post(() -> {
-                try {
-                    PostTranslator.writeComposeState(stateHolder, payload);
-                } catch (RuntimeException exception) {
-                    NewXLogger.printException(() -> "Failed to publish NewX quoted-post translation", exception);
-                }
-            });
+            postQuotedState(stateHolder, payload);
         } catch (Exception exception) {
             NewXLogger.printException(() -> "NewX quoted-post translation request failed", exception);
-            FailedEntry failure = new FailedEntry(System.currentTimeMillis());
-            mainHandler().post(() -> {
-                try {
-                    PostTranslator.writeComposeState(stateHolder, failure);
-                } catch (RuntimeException ignored) {
-                }
-            });
+            postQuotedState(stateHolder, new FailedEntry(System.currentTimeMillis()));
         } finally {
             QUOTED_IN_FLIGHT.remove(stateKey);
         }
@@ -367,12 +585,21 @@ public final class QuotedPostTranslator {
             synchronized (QUOTED_EPOCH) {
                 holder = quotedEpochState;
                 if (holder == null) {
-                    holder = PostTranslator.createComposeState(QUOTED_EPOCH.get());
+                    holder = PostTranslator.createComposeStateValue(QUOTED_EPOCH.get());
                     quotedEpochState = holder;
                 }
             }
         }
-        PostTranslator.readComposeState(holder);
+        PostTranslator.readComposeStateValue(holder);
+    }
+
+    static String quotedPrefetchKey(
+            TranslationProvider provider,
+            String targetLanguage,
+            boolean bilingual,
+            String visibleText
+    ) {
+        return "P|" + quotedStateKey(provider, targetLanguage, bilingual, visibleText);
     }
 
     private static String quotedStateKey(
@@ -386,11 +613,18 @@ public final class QuotedPostTranslator {
                 + ":" + Integer.toHexString(visibleText.hashCode());
     }
 
-    private static Object getOrCreateState(String stateKey) {
+    @Nullable
+    private static Object getExistingState(String stateKey) {
+        synchronized (QUOTED_STATES) {
+            return QUOTED_STATES.get(stateKey);
+        }
+    }
+
+    private static Object getOrCreateState(String stateKey, @Nullable Object initialValue) {
         synchronized (QUOTED_STATES) {
             Object existing = QUOTED_STATES.get(stateKey);
             if (existing != null) return existing;
-            Object created = PostTranslator.createComposeState(null);
+            Object created = PostTranslator.createComposeStateValue(initialValue);
             QUOTED_STATES.put(stateKey, created);
             return created;
         }
@@ -399,6 +633,11 @@ public final class QuotedPostTranslator {
     // Replaced at patch time by QuotedPostTranslationHooks with X's DisplayTextRange.<init>(II)V.
     private static Object createDisplayTextRange(int startIdx, int endIdx) {
         throw new IllegalStateException("Unpatched quoted-post translation bridge");
+    }
+
+    @FunctionalInterface
+    interface QuotedResultBuilderForTest {
+        QuotedResult build(String displayText, String origText, @Nullable Object origRange, @Nullable Object origEntities);
     }
 
     private static final class QuotedOriginal {

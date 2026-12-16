@@ -307,7 +307,113 @@ public final class NewXTimelineFilter {
                 filterThread,
                 PRODUCTION_MODEL_ACCESS
         );
-        return filterTimelineItems(timelineItems, config, RESULT_MEMO);
+        Object result = filterTimelineItems(timelineItems, config, RESULT_MEMO);
+        app.morphe.extension.newx.translation.PostTranslator.prefetchTimelineItems(result);
+        return result;
+    }
+
+    /**
+     * Collects effective and quoted canonical posts from {@code timelineItems} in top-to-bottom
+     * display order for background translation prefetching, bounded by {@code maxPosts}.
+     */
+    public static void extractCanonicalPostsForPrefetch(
+            Object timelineItems,
+            List<Object> outCanonicalPosts,
+            List<Object> outQuotedCanonicalPosts,
+            int maxPosts
+    ) {
+        extractCanonicalPostsForPrefetch(
+                timelineItems,
+                outCanonicalPosts,
+                outQuotedCanonicalPosts,
+                maxPosts,
+                PRODUCTION_MODEL_ACCESS
+        );
+    }
+
+    static void extractCanonicalPostsForPrefetch(
+            Object timelineItems,
+            List<Object> outCanonicalPosts,
+            List<Object> outQuotedCanonicalPosts,
+            int maxPosts,
+            TimelineModelAccess modelAccess
+    ) {
+        if (outCanonicalPosts == null || maxPosts <= 0 || !(timelineItems instanceof Iterable<?> iterable)) {
+            return;
+        }
+        for (Object item : iterable) {
+            if (outCanonicalPosts.size() >= maxPosts) break;
+            if (item == null) continue;
+            try {
+                Object candidate = modelAccess.isModuleItem(item) ? modelAccess.getModuleItem(item) : item;
+                if (candidate == null) continue;
+                if (modelAccess.isPost(candidate)) {
+                    collectPostForPrefetch(candidate, outCanonicalPosts, outQuotedCanonicalPosts, modelAccess);
+                } else if (modelAccess.isModule(candidate)) {
+                    collectModulePostsForPrefetch(
+                            candidate,
+                            outCanonicalPosts,
+                            outQuotedCanonicalPosts,
+                            maxPosts,
+                            modelAccess,
+                            0
+                    );
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static void collectModulePostsForPrefetch(
+            Object module,
+            List<Object> outCanonicalPosts,
+            List<Object> outQuotedCanonicalPosts,
+            int maxPosts,
+            TimelineModelAccess modelAccess,
+            int depth
+    ) {
+        if (depth > 2) return;
+        List<?> children = modelAccess.getModuleChildren(module);
+        if (children == null || children.isEmpty()) return;
+        for (Object child : children) {
+            if (outCanonicalPosts.size() >= maxPosts) break;
+            if (child == null) continue;
+            try {
+                Object childItem = modelAccess.isModuleItem(child) ? modelAccess.getModuleItem(child) : child;
+                if (childItem == null) continue;
+                if (modelAccess.isPost(childItem)) {
+                    collectPostForPrefetch(childItem, outCanonicalPosts, outQuotedCanonicalPosts, modelAccess);
+                } else if (modelAccess.isModule(childItem)) {
+                    collectModulePostsForPrefetch(
+                            childItem,
+                            outCanonicalPosts,
+                            outQuotedCanonicalPosts,
+                            maxPosts,
+                            modelAccess,
+                            depth + 1
+                    );
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static void collectPostForPrefetch(
+            Object postItem,
+            List<Object> outCanonicalPosts,
+            List<Object> outQuotedCanonicalPosts,
+            TimelineModelAccess modelAccess
+    ) {
+        Object effective = modelAccess.getEffectiveCanonicalPost(postItem);
+        if (effective != null) {
+            outCanonicalPosts.add(effective);
+        }
+        if (outQuotedCanonicalPosts != null) {
+            Object quoted = modelAccess.getQuotedCanonicalPost(postItem);
+            if (quoted != null) {
+                outQuotedCanonicalPosts.add(quoted);
+            }
+        }
     }
 
     private static Set<String> readVerifiedTypesToHide() {

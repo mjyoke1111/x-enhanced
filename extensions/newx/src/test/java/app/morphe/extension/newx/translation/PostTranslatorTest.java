@@ -2,6 +2,7 @@ package app.morphe.extension.newx.translation;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -12,13 +13,17 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import app.morphe.extension.crimera.settings.SettingsRegistry;
 import app.morphe.extension.shared.settings.BooleanSetting;
@@ -30,11 +35,20 @@ public final class PostTranslatorTest {
     @Before
     public void resetCache() throws ReflectiveOperationException {
         TranslationCache.clear();
+        PostTranslator.clearProviderCooldownsForTest();
+        PostTranslator.availableBuilderForTest = null;
+        PostTranslator.composeBridgeForTest = null;
+        PostTranslator.postDetailsBridgeForTest = null;
         clearTestSettings();
     }
 
     @After
     public void tearDownSettings() throws ReflectiveOperationException {
+        PostTranslator.clearProviderCooldownsForTest();
+        PostTranslator.availableBuilderForTest = null;
+        PostTranslator.composeBridgeForTest = null;
+        PostTranslator.postDetailsBridgeForTest = null;
+        TranslationCache.clear();
         clearTestSettings();
     }
 
@@ -284,6 +298,285 @@ public final class PostTranslatorTest {
         assertEquals("DeepL", output.providerName);
     }
 
+    @Test
+    public void circuitBreakerFailsOverOn429WithoutSleepAndRoutesDirectlyToBingDuringCooldown() throws Exception {
+        AtomicInteger googleCalls = new AtomicInteger();
+        AtomicInteger bingCalls = new AtomicInteger();
+        AtomicBoolean failGoogle = new AtomicBoolean(true);
+        AtomicBoolean googleSawFastFail = new AtomicBoolean();
+        AtomicBoolean bingSawFastFail = new AtomicBoolean();
+
+        TranslationProvider stubGoogle = new TranslationProvider() {
+            @Override public String id() { return TranslatorConfig.GOOGLE_ID; }
+            @Override public String displayName() { return "Google"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+
+            @Override
+            public TranslationResult translateText(String text, String sourceHint, String targetLanguage) throws IOException {
+                googleSawFastFail.set(TranslationHttp.isFastFailActive());
+                googleCalls.incrementAndGet();
+                if (failGoogle.get()) {
+                    throw new TranslationHttp.HttpStatusException(429, 3_000L, "rate limited");
+                }
+                return new TranslationResult("G:" + text, "ja");
+            }
+
+            @Override
+            public TranslationResult translatePost(String postId, String postText, String targetLanguage) throws IOException {
+                return translateText(postText, null, targetLanguage);
+            }
+        };
+        TranslationProvider stubBing = new TranslationProvider() {
+            @Override public String id() { return TranslatorConfig.BING_ID; }
+            @Override public String displayName() { return "Bing"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+
+            @Override
+            public TranslationResult translateText(String text, String sourceHint, String targetLanguage) {
+                bingSawFastFail.set(TranslationHttp.isFastFailActive());
+                bingCalls.incrementAndGet();
+                return new TranslationResult("B:" + text, "ja");
+            }
+
+            @Override
+            public TranslationResult translatePost(String postId, String postText, String targetLanguage) {
+                return translateText(postText, null, targetLanguage);
+            }
+        };
+
+        PostTranslator.googleProviderForTest = stubGoogle;
+        PostTranslator.bingProviderForTest = stubBing;
+        long baseTime = 1_000_000L;
+        PostTranslator.setClockForTest(baseTime);
+
+        long startNs = System.nanoTime();
+        PostTranslator.ProviderTextResult first = PostTranslator.translateTextCachedWithFallback(
+                stubGoogle, "こんにちは", "ja", "en"
+        );
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+
+        assertTrue("Expected zero-sleep fast failover on 429, took " + elapsedMs + "ms", elapsedMs < 500L);
+        assertTrue(googleSawFastFail.get());
+        assertFalse(bingSawFastFail.get());
+        assertEquals("Bing", first.provider.displayName());
+        assertEquals("B:こんにちは", first.result.text);
+        assertTrue(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
+        assertFalse(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.BING_ID));
+        assertEquals(1, googleCalls.get());
+        assertEquals(1, bingCalls.get());
+
+        // During the 60s cooldown, requests route directly to Bing without touching Google.
+        failGoogle.set(false);
+        PostTranslator.setClockForTest(baseTime + 30_000L);
+        List<TranslationProvider> ordered = PostTranslator.orderedProvidersForRequest(stubGoogle);
+        assertEquals(Arrays.asList(stubBing, stubGoogle), ordered);
+
+        PostTranslator.ProviderTextResult second = PostTranslator.translateTextCachedWithFallback(
+                stubGoogle, "おはよう", "ja", "en"
+        );
+        assertEquals("Bing", second.provider.displayName());
+        assertEquals("B:おはよう", second.result.text);
+        assertEquals(1, googleCalls.get());
+        assertEquals(2, bingCalls.get());
+
+        // After 60s expiry, Google recovers and serves requests again.
+        PostTranslator.setClockForTest(baseTime + PostTranslator.RATE_LIMIT_COOLDOWN_MS + 1L);
+        assertFalse(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
+
+        PostTranslator.ProviderTextResult third = PostTranslator.translateTextCachedWithFallback(
+                stubGoogle, "こんばんは", "ja", "en"
+        );
+        assertEquals("Google", third.provider.displayName());
+        assertEquals("G:こんばんは", third.result.text);
+        assertEquals(2, googleCalls.get());
+        assertEquals(2, bingCalls.get());
+    }
+
+    @Test
+    public void transientErrorUses15sCooldownAndBatchAndPollFailoverUsesBing() throws Exception {
+        AtomicInteger googleBatchCalls = new AtomicInteger();
+        AtomicInteger bingBatchCalls = new AtomicInteger();
+
+        TranslationProvider stubGoogle = new TranslationProvider() {
+            @Override public String id() { return TranslatorConfig.GOOGLE_ID; }
+            @Override public String displayName() { return "Google"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+
+            @Override
+            public TranslationResult translateText(String text, String sourceHint, String targetLanguage) throws IOException {
+                throw new IOException("socket timeout");
+            }
+
+            @Override
+            public List<TranslationResult> translateBatch(List<String> texts, String sourceHint, String targetLanguage) throws IOException {
+                googleBatchCalls.incrementAndGet();
+                throw new TranslationHttp.HttpStatusException(429, 2_000L, "429");
+            }
+
+            @Override
+            public TranslationResult translatePost(String postId, String postText, String targetLanguage) throws IOException {
+                return translateText(postText, null, targetLanguage);
+            }
+        };
+        TranslationProvider stubBing = new TranslationProvider() {
+            @Override public String id() { return TranslatorConfig.BING_ID; }
+            @Override public String displayName() { return "Bing"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+
+            @Override
+            public TranslationResult translateText(String text, String sourceHint, String targetLanguage) {
+                return new TranslationResult("B:" + text, "ja");
+            }
+
+            @Override
+            public List<TranslationResult> translateBatch(List<String> texts, String sourceHint, String targetLanguage) {
+                bingBatchCalls.incrementAndGet();
+                List<TranslationResult> results = new ArrayList<>(texts.size());
+                for (String item : texts) {
+                    results.add(new TranslationResult("B:" + item, "ja"));
+                }
+                return results;
+            }
+
+            @Override
+            public TranslationResult translatePost(String postId, String postText, String targetLanguage) {
+                return translateText(postText, null, targetLanguage);
+            }
+        };
+
+        PostTranslator.googleProviderForTest = stubGoogle;
+        PostTranslator.bingProviderForTest = stubBing;
+
+        long t0 = 500_000L;
+        PostTranslator.setClockForTest(t0);
+        PostTranslator.recordProviderFailure(stubGoogle, new IOException("connection reset"));
+        assertTrue(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
+        PostTranslator.setClockForTest(t0 + PostTranslator.TRANSIENT_ERROR_COOLDOWN_MS - 1L);
+        assertTrue(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
+        PostTranslator.setClockForTest(t0 + PostTranslator.TRANSIENT_ERROR_COOLDOWN_MS);
+        assertFalse(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
+
+        PostTranslator.PostTranslationOutput pollOut = PostTranslator.translatePostAndPolls(
+                stubGoogle,
+                "好き？",
+                Arrays.asList("猫", "犬"),
+                "ja",
+                "en"
+        );
+        assertEquals("Bing", pollOut.providerName);
+        assertEquals("B:好き？", pollOut.translatedText);
+        assertEquals(Arrays.asList("B:猫", "B:犬"), pollOut.translatedPolls);
+        assertEquals(1, googleBatchCalls.get());
+        assertEquals(1, bingBatchCalls.get());
+        assertTrue(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
+
+        PostTranslator.ProviderBatchResult batchRes = PostTranslator.translateBatchWithFallback(
+                stubGoogle,
+                Arrays.asList("一つ", "二つ"),
+                "ja",
+                "en"
+        );
+        assertEquals("Bing", batchRes.provider.displayName());
+        assertEquals(2, batchRes.results.size());
+        assertEquals("B:一つ", batchRes.results.get(0).text);
+        assertEquals("B:二つ", batchRes.results.get(1).text);
+        assertEquals(1, googleBatchCalls.get());
+        assertEquals(2, bingBatchCalls.get());
+    }
+
+    @Test
+    public void buildCachedTimelineAvailableHitsBingFallbackAndIncludesPolls() {
+        TranslationProvider google = new GoogleProvider();
+        TranslationProvider bing = new BingProvider();
+        PostTranslator.availableBuilderForTest = (displayText, post, polls) ->
+                displayText + "|" + polls;
+
+        TranslationCache.put(bing, "ja", "en", "こんにちは", new TranslationResult("Hello", "ja"));
+        TranslationCache.put(bing, "ja", "en", "はい", new TranslationResult("Yes", "ja"));
+        TranslationCache.put(bing, "ja", "en", "いいえ", new TranslationResult("No", "ja"));
+
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            Object available = PostTranslator.buildCachedTimelineAvailable(
+                    google,
+                    new Object(),
+                    "こんにちは",
+                    Arrays.asList("はい", "いいえ"),
+                    null,
+                    "en",
+                    false
+            );
+            assertNotNull(available);
+            assertEquals("Hello|[Yes, No]", available);
+            assertEquals("Bing", PostTranslator.providerNameForAvailable(available));
+            assertEquals("Japanese · Bing", PostTranslator.formatTimelineSourceLabel("", available));
+        } finally {
+            Locale.setDefault(previous);
+        }
+    }
+
+    @Test
+    public void translateSynchronousCacheHitSkipsLoadingAndExecutor() throws ReflectiveOperationException {
+        putBooleanSetting(PostTranslator.INLINE_SETTING, true);
+
+        TranslationProvider stubGoogle = new GoogleProvider();
+        TranslationProvider stubBing = new BingProvider();
+        PostTranslator.googleProviderForTest = stubGoogle;
+        PostTranslator.bingProviderForTest = stubBing;
+
+        AtomicInteger loadingCalls = new AtomicInteger();
+        AtomicInteger completedCalls = new AtomicInteger();
+        AtomicInteger errorCalls = new AtomicInteger();
+        AtomicReference<String> deliveredText = new AtomicReference<>();
+        AtomicReference<String> deliveredSource = new AtomicReference<>();
+
+        PostTranslator.postDetailsBridgeForTest = new PostTranslator.PostDetailsBridgeForTest() {
+            @Override public Object readPostModel(Object presenter) { return null; }
+            @Override public String readText(Object presenter) { return "こんにちは"; }
+            @Override public String readSourceLanguage(Object presenter) { return "und"; }
+            @Override public List<String> readPollChoices(Object presenter) { return Collections.emptyList(); }
+            @Override public Object buildEntityList(String displayText, Object postModel) { return "ENTITIES"; }
+            @Override public void publishLoading(Object callback) { loadingCalls.incrementAndGet(); }
+
+            @Override
+            public void publishCompleted(
+                    Object callback,
+                    String displayText,
+                    Object entityList,
+                    List<String> translatedPolls,
+                    String localizedSource
+            ) {
+                completedCalls.incrementAndGet();
+                deliveredText.set(displayText);
+                deliveredSource.set(localizedSource);
+            }
+
+            @Override public void publishError(Object callback) { errorCalls.incrementAndGet(); }
+        };
+
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            String target = PostTranslator.resolveTargetLanguage();
+            TranslationCache.put(stubBing, null, target, "こんにちは", new TranslationResult("Hello from Bing", "ja"));
+
+            boolean handled = PostTranslator.translate(new Object(), new Object());
+            assertTrue(handled);
+            assertEquals(0, loadingCalls.get());
+            assertEquals(1, completedCalls.get());
+            assertEquals(0, errorCalls.get());
+            assertEquals("Hello from Bing", deliveredText.get());
+            assertEquals("Japanese · Bing", deliveredSource.get());
+        } finally {
+            Locale.setDefault(previous);
+        }
+    }
+
     private static void putBooleanSetting(String key, boolean value) throws ReflectiveOperationException {
         settings().put(key, new BooleanSetting(key, value, false));
     }
@@ -291,6 +584,8 @@ public final class PostTranslatorTest {
     private static void clearTestSettings() throws ReflectiveOperationException {
         Map<String, Object> map = settings();
         map.remove(PostTranslator.AUTO_SETTING);
+        map.remove(PostTranslator.INLINE_SETTING);
+        map.remove(PostTranslator.BILINGUAL_SETTING);
         map.remove(PostTranslator.NOTIFICATIONS_AUTO_SETTING);
         map.remove(PostTranslator.FALLBACK_GOOGLE_SETTING);
     }

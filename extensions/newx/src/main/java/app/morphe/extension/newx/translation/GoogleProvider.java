@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -14,10 +15,24 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class GoogleProvider implements TranslationProvider {
+    static final int MAX_BATCH_ITEMS = 8;
+    static final int MAX_BATCH_CODE_POINTS = 1_200;
+    static final String BATCH_SENTINEL_PREFIX = "<<<";
+    static final String BATCH_SENTINEL_SUFFIX = ">>>";
+
     private static final String TRANSLATE_ENDPOINT =
             "https://translate.googleapis.com/translate_a/single";
     // Same request headers as the legacy Twitter GTranslate provider.
@@ -26,7 +41,12 @@ public final class GoogleProvider implements TranslationProvider {
     private static final String ACCEPT =
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
     private static final int MAX_TRANSLATION_CHUNK_CODE_POINTS = 1_500;
-    private static final int MAX_INDIVIDUAL_REPAIRS = 6;
+    private static final int MAX_INDIVIDUAL_REPAIRS = 4;
+    private static final int MAX_PARALLEL_REPAIRS = 3;
+    private static final int BATCH_BASE_START = 901001;
+    private static final int BATCH_BASE_STEP = 100;
+    private static final Pattern BATCH_SENTINEL_PATTERN =
+            Pattern.compile("<<<\\s*(\\d+)\\s*>>>");
     private static final Pattern NON_CONTENT_TOKENS =
             Pattern.compile("https?://\\S+|@[A-Za-z0-9_]+");
     private static final Pattern NUMBERED_LIST_PREFIX =
@@ -35,6 +55,28 @@ public final class GoogleProvider implements TranslationProvider {
             Pattern.compile("\\r?\\n[ \\t\\r]*\\n+");
     private static final Pattern LINE_SPLIT =
             Pattern.compile("\\r?\\n");
+    private static final AtomicLong REPAIR_THREAD_ID = new AtomicLong();
+    private static final ThreadPoolExecutor REPAIR_EXECUTOR = createRepairExecutor();
+
+    private static ThreadPoolExecutor createRepairExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                MAX_PARALLEL_REPAIRS,
+                MAX_PARALLEL_REPAIRS,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(
+                            runnable,
+                            "Piko-Google-Repair-" + REPAIR_THREAD_ID.incrementAndGet()
+                    );
+                    thread.setDaemon(true);
+                    return thread;
+                }
+        );
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     @FunctionalInterface
     interface RequestExecutor {
@@ -64,6 +106,242 @@ public final class GoogleProvider implements TranslationProvider {
     @Override
     public boolean supportsText() {
         return true;
+    }
+
+    @Override
+    public boolean supportsNativeBatch() {
+        return true;
+    }
+
+    @Override
+    public List<TranslationResult> translateBatch(
+            List<String> texts,
+            String sourceHint,
+            String targetLanguage
+    ) throws IOException {
+        if (googleTarget(targetLanguage).isEmpty()) {
+            throw new IOException("Unsupported Google target language: " + targetLanguage);
+        }
+        if (texts == null || texts.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (texts.size() == 1) {
+            String single = texts.get(0);
+            return Collections.singletonList(
+                    translateText(single == null ? "" : single, sourceHint, targetLanguage)
+            );
+        }
+
+        TranslationResult[] results = new TranslationResult[texts.size()];
+        boolean groupByScript = "auto".equals(googleSource(sourceHint));
+        Map<String, BatchBucket> buckets = new LinkedHashMap<>();
+
+        for (int index = 0; index < texts.size(); index++) {
+            String item = texts.get(index);
+            if (item == null || item.trim().isEmpty()) {
+                results[index] = translateText(item == null ? "" : item, sourceHint, targetLanguage);
+                continue;
+            }
+            int codePoints = item.codePointCount(0, item.length());
+            if (codePoints > MAX_BATCH_CODE_POINTS) {
+                flushAllBuckets(buckets, sourceHint, targetLanguage, results);
+                results[index] = translateText(item, sourceHint, targetLanguage);
+                continue;
+            }
+            String bucketKey = groupByScript ? dominantScriptBucket(item) : "EXPLICIT";
+            BatchBucket bucket = buckets.computeIfAbsent(bucketKey, ignored -> new BatchBucket());
+            if (!bucket.indices.isEmpty()
+                    && (bucket.indices.size() >= MAX_BATCH_ITEMS
+                    || bucket.codePoints + codePoints > MAX_BATCH_CODE_POINTS)) {
+                flushBucket(bucket, sourceHint, targetLanguage, results);
+            }
+            bucket.indices.add(index);
+            bucket.texts.add(item);
+            bucket.codePoints += codePoints;
+        }
+
+        flushAllBuckets(buckets, sourceHint, targetLanguage, results);
+
+        return new ArrayList<>(Arrays.asList(results));
+    }
+
+    private void flushAllBuckets(
+            Map<String, BatchBucket> buckets,
+            String sourceHint,
+            String targetLanguage,
+            TranslationResult[] results
+    ) throws IOException {
+        for (BatchBucket bucket : buckets.values()) {
+            flushBucket(bucket, sourceHint, targetLanguage, results);
+        }
+    }
+
+    private void flushBucket(
+            BatchBucket bucket,
+            String sourceHint,
+            String targetLanguage,
+            TranslationResult[] results
+    ) throws IOException {
+        if (bucket.indices.isEmpty()) return;
+        translateSubBatch(bucket.indices, bucket.texts, sourceHint, targetLanguage, results);
+        bucket.indices.clear();
+        bucket.texts.clear();
+        bucket.codePoints = 0;
+    }
+
+    /**
+     * Groups unhinted {@code sl=auto} Google batches by dominant script (distinguishing Japanese
+     * kana from pure-Han Chinese) so one script never forces Google's auto-detector to apply the
+     * wrong translation model across unrelated posts in the same batch.
+     */
+    static String dominantScriptBucket(String text) {
+        String cleaned = NON_CONTENT_TOKENS.matcher(text).replaceAll(" ");
+        Map<Character.UnicodeScript, Integer> counts = new LinkedHashMap<>();
+        for (int index = 0; index < cleaned.length(); ) {
+            int codePoint = cleaned.codePointAt(index);
+            index += Character.charCount(codePoint);
+            if (!Character.isLetter(codePoint)) continue;
+            Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
+            if (script == Character.UnicodeScript.COMMON
+                    || script == Character.UnicodeScript.INHERITED
+                    || script == Character.UnicodeScript.UNKNOWN) {
+                continue;
+            }
+            if (script == Character.UnicodeScript.HIRAGANA
+                    || script == Character.UnicodeScript.KATAKANA) {
+                return "JA_KANA";
+            }
+            counts.put(script, counts.getOrDefault(script, 0) + 1);
+        }
+        Character.UnicodeScript best = null;
+        int bestCount = 0;
+        for (Map.Entry<Character.UnicodeScript, Integer> entry : counts.entrySet()) {
+            if (entry.getValue() > bestCount) {
+                bestCount = entry.getValue();
+                best = entry.getKey();
+            }
+        }
+        return best == null ? "OTHER" : best.name();
+    }
+
+    private static final class BatchBucket {
+        final List<Integer> indices = new ArrayList<>(MAX_BATCH_ITEMS);
+        final List<String> texts = new ArrayList<>(MAX_BATCH_ITEMS);
+        int codePoints;
+    }
+
+    private void translateSubBatch(
+            List<Integer> indices,
+            List<String> items,
+            String sourceHint,
+            String targetLanguage,
+            TranslationResult[] results
+    ) throws IOException {
+        int count = items.size();
+        if (count == 1) {
+            results[indices.get(0)] = translateText(items.get(0), sourceHint, targetLanguage);
+            return;
+        }
+
+        int base = chooseBatchBase(items);
+        StringBuilder payload = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            if (i > 0) payload.append("\n\n");
+            payload.append(BATCH_SENTINEL_PREFIX)
+                    .append(base + i)
+                    .append(BATCH_SENTINEL_SUFFIX)
+                    .append('\n')
+                    .append(items.get(i));
+        }
+
+        ParsedResponse parsed = requestChunkDetailed(
+                payload.toString(),
+                targetLanguage,
+                googleSource(sourceHint)
+        );
+        List<String> pieces = extractSentinelPieces(parsed.joinedTranslation(), base, count);
+        if (pieces == null) {
+            for (int i = 0; i < count; i++) {
+                results[indices.get(i)] = translateText(items.get(i), sourceHint, targetLanguage);
+            }
+            return;
+        }
+
+        boolean rateLimited = false;
+        for (int i = 0; i < count; i++) {
+            String piece = pieces.get(i);
+            if (!rateLimited && containsUntranslatedForeignScript(piece, targetLanguage)) {
+                try {
+                    TranslationResult repaired = translateText(items.get(i), sourceHint, targetLanguage);
+                    String itemSource = repaired.sourceLanguage != null
+                            ? repaired.sourceLanguage
+                            : parsed.sourceLanguage;
+                    results[indices.get(i)] = new TranslationResult(repaired.text, itemSource);
+                    continue;
+                } catch (TranslationHttp.HttpStatusException statusException) {
+                    if (statusException.statusCode == 429) {
+                        rateLimited = true;
+                    }
+                } catch (IOException ignored) {
+                    // Preserve the valid batch piece if repairing a single item fails transiently.
+                }
+            }
+            results[indices.get(i)] = new TranslationResult(piece, parsed.sourceLanguage);
+        }
+    }
+
+    static int chooseBatchBase(List<String> items) {
+        int base = BATCH_BASE_START;
+        while (anyItemContainsToken(items, base)) {
+            base += BATCH_BASE_STEP;
+        }
+        return base;
+    }
+
+    private static boolean anyItemContainsToken(List<String> items, int base) {
+        int count = items.size();
+        for (int i = 0; i < count; i++) {
+            String token = String.valueOf(base + i);
+            for (String item : items) {
+                if (item != null && item.contains(token)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static List<String> extractSentinelPieces(String joined, int base, int count) {
+        if (joined == null || joined.isEmpty() || count <= 0) return null;
+        Matcher matcher = BATCH_SENTINEL_PATTERN.matcher(joined);
+        List<SentinelMatch> matches = new ArrayList<>(count);
+        while (matcher.find()) {
+            matches.add(new SentinelMatch(matcher.start(), matcher.end(), matcher.group(1)));
+            if (matches.size() > count) {
+                return null;
+            }
+        }
+        if (matches.size() != count) {
+            return null;
+        }
+        if (!joined.substring(0, matches.get(0).start).trim().isEmpty()) {
+            return null;
+        }
+        List<String> pieces = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            SentinelMatch match = matches.get(i);
+            if (!String.valueOf(base + i).equals(match.id)) {
+                return null;
+            }
+            int pieceStart = match.end;
+            int pieceEnd = (i + 1 < count) ? matches.get(i + 1).start : joined.length();
+            String piece = joined.substring(pieceStart, pieceEnd).trim();
+            if (piece.isEmpty()) {
+                return null;
+            }
+            pieces.add(piece);
+        }
+        return pieces;
     }
 
     @Override
@@ -341,10 +619,15 @@ public final class GoogleProvider implements TranslationProvider {
             }
         }
 
-        int individualAttempts = 0;
-        for (int index = 0; index < missed.size() && individualAttempts < MAX_INDIVIDUAL_REPAIRS; index++) {
-            if (repaired[index] != null) continue;
-            individualAttempts++;
+        List<Integer> remaining = new ArrayList<>(MAX_INDIVIDUAL_REPAIRS);
+        for (int index = 0; index < missed.size() && remaining.size() < MAX_INDIVIDUAL_REPAIRS; index++) {
+            if (repaired[index] == null) {
+                remaining.add(index);
+            }
+        }
+
+        if (remaining.size() == 1) {
+            int index = remaining.get(0);
             MissedLine item = missed.get(index);
             try {
                 ParsedResponse single = requestChunkDetailed(item.affixes.core, targetLanguage, repairSource);
@@ -355,11 +638,18 @@ public final class GoogleProvider implements TranslationProvider {
                 if (!candidate.isEmpty() && !candidate.equalsIgnoreCase(item.affixes.core)) {
                     repaired[index] = candidate;
                 }
-            } catch (IOException exception) {
-                // Stop retrying further lines on rate limits or transient network failure so partial
-                // progress and already-translated paragraphs are preserved.
-                break;
+            } catch (IOException ignored) {
+                // Keep partial progress and already-translated paragraphs.
             }
+        } else if (remaining.size() > 1) {
+            detectedSource = repairMissedLinesParallel(
+                    missed,
+                    remaining,
+                    repaired,
+                    targetLanguage,
+                    repairSource,
+                    detectedSource
+            );
         }
 
         for (int index = 0; index < missed.size(); index++) {
@@ -373,6 +663,89 @@ public final class GoogleProvider implements TranslationProvider {
             rebuilt.append(piece);
         }
         return new TranslationResult(rebuilt.toString(), detectedSource);
+    }
+
+    private String repairMissedLinesParallel(
+            List<MissedLine> missed,
+            List<Integer> remaining,
+            String[] repaired,
+            String targetLanguage,
+            String repairSource,
+            String detectedSource
+    ) {
+        AtomicBoolean stopRequested = new AtomicBoolean(false);
+        ExecutorCompletionService<RepairOutcome> completionService =
+                new ExecutorCompletionService<>(REPAIR_EXECUTOR);
+        List<Future<RepairOutcome>> futures = new ArrayList<>(remaining.size());
+
+        for (int missedIndex : remaining) {
+            MissedLine item = missed.get(missedIndex);
+            futures.add(completionService.submit(() -> {
+                if (stopRequested.get()) {
+                    return null;
+                }
+                try {
+                    ParsedResponse single = requestChunkDetailed(
+                            item.affixes.core,
+                            targetLanguage,
+                            repairSource
+                    );
+                    String candidate = single.joinedTranslation().trim();
+                    String accepted = (!candidate.isEmpty()
+                            && !candidate.equalsIgnoreCase(item.affixes.core))
+                            ? candidate
+                            : null;
+                    return new RepairOutcome(missedIndex, accepted, single.sourceLanguage, false);
+                } catch (TranslationHttp.HttpStatusException statusException) {
+                    if (statusException.statusCode == 429) {
+                        stopRequested.set(true);
+                        return new RepairOutcome(missedIndex, null, null, true);
+                    }
+                    return null;
+                } catch (IOException ignored) {
+                    return null;
+                } finally {
+                    // Clear interrupt state on the pooled daemon thread before reuse.
+                    Thread.interrupted();
+                }
+            }));
+        }
+
+        String resolvedSource = detectedSource;
+        try {
+            for (int i = 0; i < futures.size(); i++) {
+                Future<RepairOutcome> completed = completionService.take();
+                RepairOutcome outcome;
+                try {
+                    outcome = completed.get();
+                } catch (ExecutionException | CancellationException ignored) {
+                    continue;
+                }
+                if (outcome == null) continue;
+                if (resolvedSource == null && outcome.sourceLanguage != null) {
+                    resolvedSource = outcome.sourceLanguage;
+                }
+                if (outcome.repairedText != null) {
+                    repaired[outcome.missedIndex] = outcome.repairedText;
+                }
+                if (outcome.rateLimited) {
+                    stopRequested.set(true);
+                    cancelRemaining(futures);
+                    break;
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            stopRequested.set(true);
+            cancelRemaining(futures);
+        }
+        return resolvedSource;
+    }
+
+    private static void cancelRemaining(List<Future<RepairOutcome>> futures) {
+        for (Future<RepairOutcome> future : futures) {
+            future.cancel(true);
+        }
     }
 
     private static void maybeQueueMissedLine(
@@ -739,6 +1112,37 @@ public final class GoogleProvider implements TranslationProvider {
         TranslationChunk(String text, String separator) {
             this.text = text;
             this.separator = separator;
+        }
+    }
+
+    private static final class SentinelMatch {
+        final int start;
+        final int end;
+        final String id;
+
+        SentinelMatch(int start, int end, String id) {
+            this.start = start;
+            this.end = end;
+            this.id = id;
+        }
+    }
+
+    private static final class RepairOutcome {
+        final int missedIndex;
+        final String repairedText;
+        final String sourceLanguage;
+        final boolean rateLimited;
+
+        RepairOutcome(
+                int missedIndex,
+                String repairedText,
+                String sourceLanguage,
+                boolean rateLimited
+        ) {
+            this.missedIndex = missedIndex;
+            this.repairedText = repairedText;
+            this.sourceLanguage = sourceLanguage;
+            this.rateLimited = rateLimited;
         }
     }
 }

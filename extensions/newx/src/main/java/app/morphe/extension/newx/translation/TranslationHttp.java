@@ -12,8 +12,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 /**
  * HTTP for the translation providers. Failures name only the host, so request URLs and
@@ -22,17 +24,27 @@ import java.util.regex.Pattern;
 final class TranslationHttp {
     static final long MAX_RETRY_DELAY_MS = 3_000L;
     static final long DEFAULT_RETRY_DELAY_MS = 1_000L;
+    static final int CONNECT_TIMEOUT_MILLIS = 6_000;
+    static final int READ_TIMEOUT_MILLIS = 8_000;
+    // LLM-backed endpoints answer much more slowly than the translate services.
+    static final int POST_READ_TIMEOUT_MILLIS = 30_000;
 
     private static final String UTF_8 = StandardCharsets.UTF_8.name();
-    private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
-    private static final int READ_TIMEOUT_MILLIS = 10_000;
-    // LLM-backed endpoints answer much more slowly than the translate services.
-    private static final int POST_READ_TIMEOUT_MILLIS = 30_000;
     private static final int MAX_RESPONSE_CHARS = 2 * 1024 * 1024;
     private static final int ERROR_READ_CHARS = 1024;
     private static final int MAX_ERROR_CHARS = 200;
     private static final Pattern QUERY_KEY_PATTERN =
             Pattern.compile("([?&]key=)[^&\\s\"'<>]+", Pattern.CASE_INSENSITIVE);
+    private static final ThreadLocal<Boolean> FAST_FAIL_MODE = new ThreadLocal<>();
+
+    static {
+        if (System.getProperty("http.keepAlive") == null) {
+            System.setProperty("http.keepAlive", "true");
+        }
+        if (System.getProperty("http.maxConnections") == null) {
+            System.setProperty("http.maxConnections", "12");
+        }
+    }
 
     static final class HttpStatusException extends IOException {
         final int statusCode;
@@ -46,11 +58,29 @@ final class TranslationHttp {
     }
 
     @FunctionalInterface
-    private interface RequestAction {
-        String execute() throws IOException;
+    interface IoSupplier<T> {
+        T get() throws IOException;
     }
 
     private TranslationHttp() {
+    }
+
+    static boolean isFastFailActive() {
+        return Boolean.TRUE.equals(FAST_FAIL_MODE.get());
+    }
+
+    static <T> T runWithFastFail(boolean fastFail, IoSupplier<T> action) throws IOException {
+        Boolean previous = FAST_FAIL_MODE.get();
+        FAST_FAIL_MODE.set(fastFail ? Boolean.TRUE : Boolean.FALSE);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                FAST_FAIL_MODE.remove();
+            } else {
+                FAST_FAIL_MODE.set(previous);
+            }
+        }
     }
 
     static String optNonNullString(JSONObject object, String key) {
@@ -86,8 +116,9 @@ final class TranslationHttp {
             HttpURLConnection connection = open("GET", url, headers, READ_TIMEOUT_MILLIS);
             try {
                 return read(connection, headers, null);
-            } finally {
+            } catch (IOException | RuntimeException | Error failure) {
                 connection.disconnect();
+                throw failure;
             }
         });
     }
@@ -136,11 +167,13 @@ final class TranslationHttp {
         ));
     }
 
-    private static String executeWithRetry(RequestAction action) throws IOException {
+    static String executeWithRetry(IoSupplier<String> action) throws IOException {
         try {
-            return action.execute();
+            return action.get();
         } catch (HttpStatusException exception) {
-            if (!isRetryableStatus(exception.statusCode)) throw exception;
+            if (isFastFailActive() || !isRetryableStatus(exception.statusCode)) {
+                throw exception;
+            }
             long delayMs = exception.retryAfterMs > 0L
                     ? Math.min(exception.retryAfterMs, MAX_RETRY_DELAY_MS)
                     : DEFAULT_RETRY_DELAY_MS;
@@ -150,7 +183,7 @@ final class TranslationHttp {
                 Thread.currentThread().interrupt();
                 throw exception;
             }
-            return action.execute();
+            return action.get();
         }
     }
 
@@ -172,12 +205,13 @@ final class TranslationHttp {
                 output.write(payload);
             }
             return read(connection, headers, extraSecret);
-        } finally {
+        } catch (IOException | RuntimeException | Error failure) {
             connection.disconnect();
+            throw failure;
         }
     }
 
-    private static HttpURLConnection open(
+    static HttpURLConnection open(
             String method,
             String url,
             Map<String, String> headers,
@@ -187,10 +221,19 @@ final class TranslationHttp {
         connection.setRequestMethod(method);
         connection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
         connection.setReadTimeout(readTimeoutMillis);
+        boolean hasAcceptEncoding = false;
         if (headers != null) {
             for (Map.Entry<String, String> header : headers.entrySet()) {
-                connection.setRequestProperty(header.getKey(), header.getValue());
+                String key = header.getKey();
+                if (key == null) continue;
+                if ("accept-encoding".equalsIgnoreCase(key)) {
+                    hasAcceptEncoding = true;
+                }
+                connection.setRequestProperty(key, header.getValue());
             }
+        }
+        if (!hasAcceptEncoding) {
+            connection.setRequestProperty("Accept-Encoding", "gzip");
         }
         return connection;
     }
@@ -203,14 +246,21 @@ final class TranslationHttp {
         int status = connection.getResponseCode();
         if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
             long retryAfterMs = parseRetryAfterMs(connection.getHeaderField("Retry-After"));
+            String host = connection.getURL().getHost();
+            String body = errorBody(connection, headers, extraSecret);
+            connection.disconnect();
             throw new HttpStatusException(
                     status,
                     retryAfterMs,
-                    connection.getURL().getHost() + " returned HTTP " + status
-                            + ": " + errorBody(connection, headers, extraSecret)
+                    host + " returned HTTP " + status + ": " + body
             );
         }
-        return readBody(connection.getInputStream());
+        return readBody(connection.getInputStream(), isGzipEncoding(connection));
+    }
+
+    private static boolean isGzipEncoding(HttpURLConnection connection) {
+        String encoding = connection.getHeaderField("Content-Encoding");
+        return encoding != null && encoding.toLowerCase(Locale.ROOT).contains("gzip");
     }
 
     private static String errorBody(
@@ -218,10 +268,13 @@ final class TranslationHttp {
             Map<String, String> headers,
             String extraSecret
     ) {
-        InputStream stream = connection.getErrorStream();
-        if (stream == null) return "";
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+        InputStream rawStream = connection.getErrorStream();
+        if (rawStream == null) return "";
+        boolean gzip = isGzipEncoding(connection);
+        try (InputStream stream = rawStream;
+             InputStream decoded = gzip ? new GZIPInputStream(stream) : null;
+             BufferedReader reader = new BufferedReader(new InputStreamReader(
+                     decoded != null ? decoded : stream, StandardCharsets.UTF_8))) {
             char[] buffer = new char[ERROR_READ_CHARS];
             int count = reader.read(buffer);
             if (count < 0) return "";
@@ -263,7 +316,18 @@ final class TranslationHttp {
         return redacted;
     }
 
-    private static String readBody(InputStream stream) throws IOException {
+    private static String readBody(InputStream rawStream, boolean gzip) throws IOException {
+        try (InputStream stream = rawStream) {
+            if (gzip) {
+                try (GZIPInputStream gzipStream = new GZIPInputStream(stream)) {
+                    return readUtf8(gzipStream);
+                }
+            }
+            return readUtf8(stream);
+        }
+    }
+
+    private static String readUtf8(InputStream stream) throws IOException {
         StringBuilder response = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(stream, StandardCharsets.UTF_8))) {

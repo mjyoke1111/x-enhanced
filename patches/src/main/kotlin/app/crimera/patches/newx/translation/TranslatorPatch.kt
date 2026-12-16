@@ -36,6 +36,8 @@ import app.crimera.patches.newx.models.resolvedNewXTimelineModels
 import app.crimera.patches.newx.settings.Categories
 import app.crimera.patches.newx.settings.Groups
 import app.crimera.patches.newx.settings.newXSettings
+import app.crimera.patches.newx.timeline.newXTimelineFilterPatch
+import app.crimera.patches.newx.timeline.postfilter.newXTimelineTextModelAdapterPatch
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.customScreen
@@ -54,6 +56,7 @@ import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.numberOfParameterRegisters
 import app.morphe.patcher.util.p0Register
 import app.morphe.patcher.util.registersUsed
+import app.morphe.patcher.util.returnEarly
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.util.cloneMutable
@@ -290,7 +293,13 @@ val newXTranslatorPatch =
         unsupportedOnMount()
         compatibleWith(COMPATIBILITY_NEW_X)
         category("NewX patches")
-        dependsOn(newXExtensionPatch, newXTimelineModelResolutionPatch, newXPostModelResolutionPatch)
+        dependsOn(
+            newXExtensionPatch,
+            newXTimelineModelResolutionPatch,
+            newXPostModelResolutionPatch,
+            newXTimelineTextModelAdapterPatch,
+            newXTimelineFilterPatch,
+        )
 
         newXSettings {
             category(Categories.CONTENT) {
@@ -378,6 +387,14 @@ val newXTranslatorPatch =
         )
 
         execute {
+            requireExactlyOne(
+                "NewX PostTranslator.isPatchEnabled",
+                mutableClassDefBy(POST_TRANSLATOR_DESCRIPTOR).methods.filter { method ->
+                    method.name == "isPatchEnabled" &&
+                        method.parameterTypes.isEmpty() &&
+                        method.returnType == "Z"
+                },
+            ).returnEarly(true)
             val timelineModels = resolvedNewXTimelineModels()
             patchPostMenuBridges(timelineModels)
             patchDisplayTextBridges(timelineModels, resolvedNewXPostModels())
