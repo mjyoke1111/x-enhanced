@@ -1,3 +1,9 @@
+## [4.2.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.1.0...v4.2.0) (2026-12-16)
+
+### ✨ New Features
+
+* **newx:** add auto-translate everywhere switch and translate fullscreen photo gallery & bio captions ([c87f148](https://github.com/mjyoke1111/x-enhanced/commit/c87f148b7583c40837cf1e84e67edeed76cfd70c))
+
 ## [4.1.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.0.0...v4.1.0) (2026-12-16)
 
 ### ✨ New Features
