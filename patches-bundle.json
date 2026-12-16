@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-16T10:00:11",
-  "description": "## [3.15.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.1...v3.15.0) (2026-12-16)\n\n### ✨ New Features\n\n* **newx:** sync X Enhanced v3.5.0-v3.8.0 (113+ languages, translation fixes, VerifyError fix, in-app updater, clone defaults) ([40ec7c1](https://github.com/mjyoke1111/x-enhanced/commit/40ec7c1c22edd7121076c9376bf74e40575baca2))",
-  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.15.0/patches-3.15.0.mpp",
+  "created_at": "2026-12-16T11:09:09",
+  "description": "## [3.16.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.15.0...v3.16.0) (2026-12-16)\n\n### ✨ New Features\n\n* **newx:** sync X Enhanced v3.9.0 instant auto-translation (prefetch, batching, circuit breaker, disk cache) ([dfb2711](https://github.com/mjyoke1111/x-enhanced/commit/dfb2711d4767d3cfd79bf89fcec338340dd0754a))",
+  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.16.0/patches-3.16.0.mpp",
   "signature_download_url": "",
-  "version": "3.15.0"
+  "version": "3.16.0"
 }

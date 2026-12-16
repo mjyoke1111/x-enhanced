@@ -1,3 +1,9 @@
+## [3.16.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.15.0...v3.16.0) (2026-12-16)
+
+### ✨ New Features
+
+* **newx:** sync X Enhanced v3.9.0 instant auto-translation (prefetch, batching, circuit breaker, disk cache) ([2df3b59](https://github.com/mjyoke1111/x-enhanced/commit/2df3b590c8b6cb2ed8a74fe5f85f0c8bc4e20b0a))
+
 ## [3.15.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.1...v3.15.0) (2026-12-16)
 
 ### ✨ New Features
