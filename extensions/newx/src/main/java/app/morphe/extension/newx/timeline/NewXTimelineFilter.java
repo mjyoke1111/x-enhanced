@@ -3,6 +3,7 @@ package app.morphe.extension.newx.timeline;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import app.morphe.extension.newx.postfilter.PostFilterMatcher;
 import app.morphe.extension.newx.postfilter.PostFilterRule;
 import app.morphe.extension.newx.postfilter.PostFilterRuleStore;
 import app.morphe.extension.newx.postfilter.VerifiedAccountWhitelistStore;
+import app.morphe.extension.newx.translation.QuotedPostTranslator;
 import app.morphe.extension.newx.utils.NewXUtils;
 import app.morphe.extension.newx.utils.ToStringParser;
 
@@ -51,6 +53,18 @@ public final class NewXTimelineFilter {
     static final String HIDE_REPOSTS_FOR_YOU = "for_you";
     static final String HIDE_REPOSTS_ALL = "all";
 
+    private static final Set<String> SUPPORTED_VERIFIED_TYPES = unmodifiableSetOf(
+            VERIFIED_TYPE_BUSINESS, VERIFIED_TYPE_GOVERNMENT, VERIFIED_TYPE_USER, VERIFIED_TYPE_UNKNOWN
+    );
+    private static final Set<String> SUPPORTED_AI_SOURCES = unmodifiableSetOf(
+            AI_SOURCE_USER_MARKED, AI_SOURCE_AUTO_DETECTED, AI_SOURCE_NOT_IDENTIFIED
+    );
+    private static final Set<String> SUPPORTED_REC_MODULES = unmodifiableSetOf(
+            REC_MODULE_STORIES, REC_MODULE_COMMUNITY_TO_JOIN, REC_MODULE_WHO_TO_SUBSCRIBE,
+            REC_MODULE_BOOKMARKED, REC_MODULE_PINNED_TWEETS, REC_MODULE_MESSAGE_PROMPT,
+            REC_MODULE_TOP_PEOPLE_SEARCH
+    );
+
     private static final int MAX_PARENT_HOPS = 32;
     private static final ResultMemo RESULT_MEMO = new ResultMemo();
     private static final ThreadLocal<Evaluation> CURRENT_EVALUATION = new ThreadLocal<>();
@@ -60,50 +74,26 @@ public final class NewXTimelineFilter {
         @Override boolean isModule(Object value) { return isTimelineModule(value); }
         @Override boolean isRtbImageAd(Object value) { return isTimelineRtbImageAd(value); }
         @Override Object getModuleItem(Object wrapper) { return NewXTimelineFilter.getModuleItem(wrapper); }
-        @Override boolean isModuleItemDispensable(Object wrapper) {
-            return NewXTimelineFilter.isModuleItemDispensable(wrapper);
-        }
-        @Override Object copyModuleItem(Object wrapper, Object item, boolean dispensable) {
-            return NewXTimelineFilter.copyModuleItem(wrapper, item, dispensable);
-        }
+        @Override boolean isModuleItemDispensable(Object wrapper) { return NewXTimelineFilter.isModuleItemDispensable(wrapper); }
+        @Override Object copyModuleItem(Object wrapper, Object item, boolean dispensable) { return NewXTimelineFilter.copyModuleItem(wrapper, item, dispensable); }
         @Override List<?> getModuleChildren(Object module) { return getModuleInnerContent(module); }
         @Override Object getModuleDisplayType(Object module) { return NewXTimelineFilter.getModuleDisplayType(module); }
         @Override Object copyModule(Object module, List<?> children, Object displayType) {
             return NewXTimelineFilter.copyModule(
-                    module,
-                    children,
-                    getModuleHeader(module),
-                    getModuleFooter(module),
-                    displayType,
-                    getModuleSortIndex(module),
-                    getModuleEntryId(module),
-                    getModuleClientEventInfo(module)
+                    module, children, getModuleHeader(module), getModuleFooter(module),
+                    displayType, getModuleSortIndex(module), getModuleEntryId(module), getModuleClientEventInfo(module)
             );
         }
         @Override Object getPostId(Object post) { return NewXTimelineFilter.getPostId(post); }
-        @Override Object getPostRepliedPostId(Object post) {
-            return NewXTimelineFilter.getPostRepliedPostId(post);
-        }
-        @Override boolean isVerticalConversation(Object displayType) {
-            return NewXTimelineFilter.isVerticalConversation(displayType);
-        }
-        @Override List<?> getVerticalConversationPostIds(Object displayType) {
-            return NewXTimelineFilter.getVerticalConversationPostIds(displayType);
-        }
-        @Override Object copyVerticalConversation(Object displayType, List<?> postIds) {
-            return NewXTimelineFilter.copyVerticalConversation(displayType, postIds);
-        }
+        @Override Object getPostRepliedPostId(Object post) { return NewXTimelineFilter.getPostRepliedPostId(post); }
+        @Override boolean isVerticalConversation(Object displayType) { return NewXTimelineFilter.isVerticalConversation(displayType); }
+        @Override List<?> getVerticalConversationPostIds(Object displayType) { return NewXTimelineFilter.getVerticalConversationPostIds(displayType); }
+        @Override Object copyVerticalConversation(Object displayType, List<?> postIds) { return NewXTimelineFilter.copyVerticalConversation(displayType, postIds); }
         @Override String getModuleEntryId(Object module) { return NewXTimelineFilter.getModuleEntryId(module); }
-        @Override Object getModuleClientEventInfo(Object module) {
-            return NewXTimelineFilter.getModuleClientEventInfo(module);
-        }
+        @Override Object getModuleClientEventInfo(Object module) { return NewXTimelineFilter.getModuleClientEventInfo(module); }
         @Override String getPostEntryId(Object post) { return NewXTimelineFilter.getPostEntryId(post); }
-        @Override Object getPostClientEventInfo(Object post) {
-            return NewXTimelineFilter.getPostClientEventInfo(post);
-        }
-        @Override Object getPostPromotedMetadata(Object post) {
-            return NewXTimelineFilter.getPostPromotedMetadata(post);
-        }
+        @Override Object getPostClientEventInfo(Object post) { return NewXTimelineFilter.getPostClientEventInfo(post); }
+        @Override Object getPostPromotedMetadata(Object post) { return NewXTimelineFilter.getPostPromotedMetadata(post); }
         @Override boolean isTrend(Object value) { return isTimelineTrend(value); }
         @Override String getTrendEntryId(Object trend) { return NewXTimelineFilter.getTrendEntryId(trend); }
         @Override Object getTrendClientEventInfo(Object trend) { return NewXTimelineFilter.getTrendClientEventInfo(trend); }
@@ -120,98 +110,47 @@ public final class NewXTimelineFilter {
         @Override boolean isPrompt(Object value) { return isTimelinePrompt(value); }
         @Override String getPromptEntryId(Object prompt) { return NewXTimelineFilter.getPromptEntryId(prompt); }
         @Override Object getPromptClientEventInfo(Object prompt) { return NewXTimelineFilter.getPromptClientEventInfo(prompt); }
-        @Override boolean isPromotedClientEventInfo(Object eventInfo) {
-            return NewXTimelineFilter.isPromotedClientEventInfo(eventInfo);
-        }
+        @Override boolean isPromotedClientEventInfo(Object eventInfo) { return NewXTimelineFilter.isPromotedClientEventInfo(eventInfo); }
         @Override String getPostText(Object post) { return NewXTimelineFilter.getPostText(post); }
         @Override List<?> getPostMentions(Object post) { return NewXTimelineFilter.getPostMentions(post); }
-        @Override int getMentionStartIdx(Object mention) {
-            return NewXTimelineFilter.getMentionStartIdx(mention);
-        }
+        @Override int getMentionStartIdx(Object mention) { return NewXTimelineFilter.getMentionStartIdx(mention); }
         @Override int getMentionEndIdx(Object mention) { return NewXTimelineFilter.getMentionEndIdx(mention); }
-        @Override String getMentionScreenName(Object mention) {
-            return NewXTimelineFilter.getMentionScreenName(mention);
-        }
-        @Override String getPostAuthorScreenName(Object post) {
-            return NewXTimelineFilter.getPostAuthorScreenName(post);
-        }
-        @Override Object getPostAuthorVerifiedType(Object post) {
-            return NewXTimelineFilter.getPostAuthorVerifiedType(post);
-        }
-        @Override String getPostAuthorId(Object post) {
-            return NewXTimelineFilter.getPostAuthorId(post);
-        }
-        @Override Object getEffectiveCanonicalPost(Object post) {
-            return NewXTimelineFilter.getEffectiveCanonicalPost(post);
-        }
-        @Override Object getWrapperCanonicalPost(Object post) {
-            return NewXTimelineFilter.getWrapperCanonicalPost(post);
-        }
-        @Override Object getQuotedCanonicalPost(Object post) {
-            return NewXTimelineFilter.getQuotedCanonicalPost(post);
-        }
-        @Override String getCanonicalPostText(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostText(canonicalPost);
-        }
-        @Override String getCanonicalPostAuthorScreenName(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostAuthorScreenName(canonicalPost);
-        }
-        @Override String getCanonicalPostAuthorName(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostAuthorName(canonicalPost);
-        }
-        @Override Object getCanonicalPostAuthorVerifiedType(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostAuthorVerifiedType(canonicalPost);
-        }
-        @Override String getCanonicalPostAuthorId(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostAuthorId(canonicalPost);
-        }
-        @Override boolean isCanonicalPostAuthorFollowed(Object canonicalPost) {
-            return NewXTimelineFilter.isCanonicalPostAuthorFollowed(canonicalPost);
-        }
-        @Override List<?> getCanonicalPostUrls(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostUrls(canonicalPost);
-        }
-        @Override String getUrlEntityExpandedUrl(Object urlEntity) {
-            return NewXTimelineFilter.getUrlEntityExpandedUrl(urlEntity);
-        }
-        @Override String getUrlEntityDisplayUrl(Object urlEntity) {
-            return NewXTimelineFilter.getUrlEntityDisplayUrl(urlEntity);
-        }
-        @Override Iterable<?> getCanonicalPostMedia(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostMedia(canonicalPost);
-        }
-        @Override int getMediaItemKind(Object mediaItem) {
-            return NewXTimelineFilter.getMediaItemKind(mediaItem);
-        }
-        @Override boolean hasCanonicalPostLegacyCard(Object canonicalPost) {
-            return NewXTimelineFilter.hasCanonicalPostLegacyCard(canonicalPost);
-        }
-        @Override String getCanonicalPostLang(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostLang(canonicalPost);
-        }
-        @Override List<?> getCanonicalPostHashtags(Object canonicalPost) {
-            return NewXTimelineFilter.getCanonicalPostHashtags(canonicalPost);
-        }
-        @Override String getHashtagEntityText(Object hashtagEntity) {
-            return NewXTimelineFilter.getHashtagEntityText(hashtagEntity);
-        }
+        @Override String getMentionScreenName(Object mention) { return NewXTimelineFilter.getMentionScreenName(mention); }
+        @Override String getPostAuthorScreenName(Object post) { return NewXTimelineFilter.getPostAuthorScreenName(post); }
+        @Override Object getPostAuthorVerifiedType(Object post) { return NewXTimelineFilter.getPostAuthorVerifiedType(post); }
+        @Override String getPostAuthorId(Object post) { return NewXTimelineFilter.getPostAuthorId(post); }
+        @Override Object getEffectiveCanonicalPost(Object post) { return NewXTimelineFilter.getEffectiveCanonicalPost(post); }
+        @Override Object getWrapperCanonicalPost(Object post) { return NewXTimelineFilter.getWrapperCanonicalPost(post); }
+        @Override Object getQuotedCanonicalPost(Object post) { return NewXTimelineFilter.getQuotedCanonicalPost(post); }
+        @Override Object getNestedQuotedCanonicalPost(Object post) { return NewXTimelineFilter.getNestedQuotedCanonicalPost(post); }
+        @Override String getCanonicalPostText(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostText(canonicalPost); }
+        @Override String getCanonicalPostAuthorScreenName(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostAuthorScreenName(canonicalPost); }
+        @Override String getCanonicalPostAuthorName(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostAuthorName(canonicalPost); }
+        @Override Object getCanonicalPostAuthorVerifiedType(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostAuthorVerifiedType(canonicalPost); }
+        @Override String getCanonicalPostAuthorId(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostAuthorId(canonicalPost); }
+        @Override boolean isCanonicalPostAuthorFollowed(Object canonicalPost) { return NewXTimelineFilter.isCanonicalPostAuthorFollowed(canonicalPost); }
+        @Override List<?> getCanonicalPostUrls(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostUrls(canonicalPost); }
+        @Override String getUrlEntityExpandedUrl(Object urlEntity) { return NewXTimelineFilter.getUrlEntityExpandedUrl(urlEntity); }
+        @Override String getUrlEntityDisplayUrl(Object urlEntity) { return NewXTimelineFilter.getUrlEntityDisplayUrl(urlEntity); }
+        @Override Iterable<?> getCanonicalPostMedia(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostMedia(canonicalPost); }
+        @Override int getMediaItemKind(Object mediaItem) { return NewXTimelineFilter.getMediaItemKind(mediaItem); }
+        @Override boolean hasCanonicalPostLegacyCard(Object canonicalPost) { return NewXTimelineFilter.hasCanonicalPostLegacyCard(canonicalPost); }
+        @Override String getCanonicalPostLang(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostLang(canonicalPost); }
+        @Override List<?> getCanonicalPostHashtags(Object canonicalPost) { return NewXTimelineFilter.getCanonicalPostHashtags(canonicalPost); }
+        @Override String getHashtagEntityText(Object hashtagEntity) { return NewXTimelineFilter.getHashtagEntityText(hashtagEntity); }
         @Override boolean isPostRepost(Object post) { return NewXTimelineFilter.isPostRepost(post); }
         @Override boolean isPostQuote(Object post) { return NewXTimelineFilter.isPostQuote(post); }
         @Override boolean isPostSocialProof(Object post) { return NewXTimelineFilter.isPostSocialProof(post); }
         @Override Object getContentDisclosure(Object post) { return NewXTimelineFilter.getContentDisclosure(post); }
-        @Override Object getWrapperContentDisclosure(Object post) {
-            return NewXTimelineFilter.getWrapperContentDisclosure(post);
-        }
-        @Override Object getQuotedContentDisclosure(Object post) {
-            return NewXTimelineFilter.getQuotedContentDisclosure(post);
-        }
-        @Override boolean hasAiGeneratedDisclosure(Object disclosure) {
-            return NewXTimelineFilter.hasAiGeneratedDisclosure(disclosure);
-        }
-        @Override Object getAiDetectionSource(Object disclosure) {
-            return NewXTimelineFilter.getAiDetectionSource(disclosure);
-        }
+        @Override Object getWrapperContentDisclosure(Object post) { return NewXTimelineFilter.getWrapperContentDisclosure(post); }
+        @Override Object getQuotedContentDisclosure(Object post) { return NewXTimelineFilter.getQuotedContentDisclosure(post); }
+        @Override boolean hasAiGeneratedDisclosure(Object disclosure) { return NewXTimelineFilter.hasAiGeneratedDisclosure(disclosure); }
+        @Override Object getAiDetectionSource(Object disclosure) { return NewXTimelineFilter.getAiDetectionSource(disclosure); }
     };
+
+    private static Set<String> unmodifiableSetOf(String... values) {
+        return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values)));
+    }
 
     private NewXTimelineFilter() {
     }
@@ -289,24 +228,23 @@ public final class NewXTimelineFilter {
             }
         }
 
-        FilterConfig config = new FilterConfig(
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                aiSourcesToHide,
-                hideDiscoverMore,
-                hideVideosForYou,
-                hiddenRecommendationModules,
-                hideRepostsMode,
-                hideQuoteTweets,
-                hideSocialProof,
-                verifiedTypesToHide,
-                whitelist,
-                allowFollowedVerified,
-                filterTimeline,
-                filterThread,
-                PRODUCTION_MODEL_ACCESS
-        );
+        FilterConfig config = FilterConfig.builder(PRODUCTION_MODEL_ACCESS)
+                .filterPromotedItems(filterPromotedItems)
+                .hideWhoToFollow(hideWhoToFollow)
+                .ruleSnapshot(ruleSnapshot)
+                .aiSourcesToHide(aiSourcesToHide)
+                .hideDiscoverMore(hideDiscoverMore)
+                .hideVideosForYou(hideVideosForYou)
+                .hiddenRecommendationModules(hiddenRecommendationModules)
+                .hideRepostsMode(hideRepostsMode)
+                .hideQuoteTweets(hideQuoteTweets)
+                .hideSocialProof(hideSocialProof)
+                .verifiedTypesToHide(verifiedTypesToHide)
+                .whitelist(whitelist)
+                .allowFollowedVerified(allowFollowedVerified)
+                .filterTimeline(filterTimeline)
+                .filterThread(filterThread)
+                .build();
         Object result = filterTimelineItems(timelineItems, config, RESULT_MEMO);
         app.morphe.extension.newx.translation.PostTranslator.prefetchTimelineItems(result);
         return result;
@@ -413,6 +351,12 @@ public final class NewXTimelineFilter {
             if (quoted != null) {
                 outQuotedCanonicalPosts.add(quoted);
             }
+            if (QuotedPostTranslator.isNestedEnabled()) {
+                Object nestedQuoted = modelAccess.getNestedQuotedCanonicalPost(postItem);
+                if (nestedQuoted != null) {
+                    outQuotedCanonicalPosts.add(nestedQuoted);
+                }
+            }
         }
     }
 
@@ -433,32 +377,24 @@ public final class NewXTimelineFilter {
     }
 
     private static boolean readBooleanSetting(String key, boolean defaultValue) {
-        if (!SettingsRegistry.isRegistered(key)) return defaultValue;
-        try {
-            return SettingsRegistry.getBooleanOrDefault(key, defaultValue);
-        } catch (RuntimeException exception) {
-            logFailure("timeline filter setting " + key, exception);
-            return defaultValue;
-        }
+        return readSetting(key, defaultValue, () -> SettingsRegistry.getBooleanOrDefault(key, defaultValue));
     }
 
     private static String readStringSetting(String key, String defaultValue) {
-        if (!SettingsRegistry.isRegistered(key)) return defaultValue;
-        try {
-            return SettingsRegistry.getStringOrDefault(key, defaultValue);
-        } catch (RuntimeException exception) {
-            logFailure("timeline filter setting " + key, exception);
-            return defaultValue;
-        }
+        return readSetting(key, defaultValue, () -> SettingsRegistry.getStringOrDefault(key, defaultValue));
     }
 
     private static Set<String> readStringSetSetting(String key) {
-        if (!SettingsRegistry.isRegistered(key)) return Collections.emptySet();
+        return readSetting(key, Collections.emptySet(), () -> SettingsRegistry.getStringSetOrDefault(key));
+    }
+
+    private static <T> T readSetting(String key, T defaultValue, Supplier<T> reader) {
+        if (!SettingsRegistry.isRegistered(key)) return defaultValue;
         try {
-            return SettingsRegistry.getStringSetOrDefault(key);
+            return reader.get();
         } catch (RuntimeException exception) {
             logFailure("timeline filter setting " + key, exception);
-            return Collections.emptySet();
+            return defaultValue;
         }
     }
 
@@ -472,7 +408,8 @@ public final class NewXTimelineFilter {
     }
 
     static Object filterPromotedItems(Object timelineItems, boolean enabled, TimelineModelAccess modelAccess) {
-        return filterTimelineItems(timelineItems, enabled, false, null, modelAccess);
+        if (!enabled) return timelineItems;
+        return filterTimelineItems(timelineItems, FilterConfig.builder(modelAccess).filterPromotedItems(true).build(), null);
     }
 
     public static Object filterDiscoverMore(Object timelineItems) {
@@ -486,7 +423,7 @@ public final class NewXTimelineFilter {
 
     static Object filterDiscoverMore(Object timelineItems, boolean enabled, TimelineModelAccess modelAccess) {
         if (!enabled) return timelineItems;
-        return filterTimelineItems(timelineItems, false, false, null, Collections.emptySet(), true, false, modelAccess);
+        return filterTimelineItems(timelineItems, FilterConfig.builder(modelAccess).hideDiscoverMore(true).build(), null);
     }
 
     public static Object filterVideosForYou(Object timelineItems) {
@@ -500,7 +437,7 @@ public final class NewXTimelineFilter {
 
     static Object filterVideosForYou(Object timelineItems, boolean enabled, TimelineModelAccess modelAccess) {
         if (!enabled) return timelineItems;
-        return filterTimelineItems(timelineItems, false, false, null, Collections.emptySet(), false, true, modelAccess);
+        return filterTimelineItems(timelineItems, FilterConfig.builder(modelAccess).hideVideosForYou(true).build(), null);
     }
 
     public static Object filterWhoToFollow(Object timelineItems) {
@@ -514,7 +451,7 @@ public final class NewXTimelineFilter {
 
     static Object filterWhoToFollow(Object timelineItems, boolean enabled, TimelineModelAccess modelAccess) {
         if (!enabled) return timelineItems;
-        return filterTimelineItems(timelineItems, false, true, null, modelAccess);
+        return filterTimelineItems(timelineItems, FilterConfig.builder(modelAccess).hideWhoToFollow(true).build(), null);
     }
 
     static Object filterRecommendationModules(
@@ -524,25 +461,11 @@ public final class NewXTimelineFilter {
     ) {
         Set<String> parsed = parseRecommendationModules(hiddenModules);
         if (parsed.isEmpty()) return timelineItems;
-        FilterConfig config = new FilterConfig(
-                false,
-                false,
-                null,
-                Collections.emptySet(),
-                false,
-                false,
-                parsed,
-                HIDE_REPOSTS_OFF,
-                false,
-                false,
-                Collections.emptySet(),
-                Collections.emptySet(),
-                true,
-                false,
-                false,
-                modelAccess
+        return filterTimelineItems(
+                timelineItems,
+                FilterConfig.builder(modelAccess).hiddenRecommendationModules(parsed).build(),
+                null
         );
-        return filterTimelineItems(timelineItems, config, null);
     }
 
     static Object filterPostTypes(
@@ -556,24 +479,11 @@ public final class NewXTimelineFilter {
         if (HIDE_REPOSTS_OFF.equals(normalizedReposts) && !hideQuoteTweets && !hideSocialProof) {
             return timelineItems;
         }
-        FilterConfig config = new FilterConfig(
-                false,
-                false,
-                null,
-                Collections.emptySet(),
-                false,
-                false,
-                Collections.emptySet(),
-                normalizedReposts,
-                hideQuoteTweets,
-                hideSocialProof,
-                Collections.emptySet(),
-                Collections.emptySet(),
-                true,
-                false,
-                false,
-                modelAccess
-        );
+        FilterConfig config = FilterConfig.builder(modelAccess)
+                .hideRepostsMode(normalizedReposts)
+                .hideQuoteTweets(hideQuoteTweets)
+                .hideSocialProof(hideSocialProof)
+                .build();
         return filterTimelineItems(timelineItems, config, null);
     }
 
@@ -581,16 +491,7 @@ public final class NewXTimelineFilter {
         try {
             PostFilterRuleStore store = PostFilterRuleStore.shared();
             if (!store.isEnabled()) return timelineItems;
-            return filterTimelineItems(
-                    timelineItems,
-                    false,
-                    false,
-                    store.snapshot(),
-                    Collections.emptySet(),
-                    false,
-                    false,
-                    PRODUCTION_MODEL_ACCESS
-            );
+            return filterPostsByKeyword(timelineItems, true, store.snapshot(), PRODUCTION_MODEL_ACCESS);
         } catch (RuntimeException exception) {
             logFailure("post-filter rule loading", exception);
             return timelineItems;
@@ -612,7 +513,7 @@ public final class NewXTimelineFilter {
             TimelineModelAccess modelAccess
     ) {
         if (!enabled) return timelineItems;
-        return filterTimelineItems(timelineItems, false, false, snapshot, Collections.emptySet(), false, false, modelAccess);
+        return filterTimelineItems(timelineItems, FilterConfig.builder(modelAccess).ruleSnapshot(snapshot).build(), null);
     }
 
     public static Object filterPostsByVerifiedType(Object timelineItems) {
@@ -667,15 +568,7 @@ public final class NewXTimelineFilter {
             Set<String> whitelist,
             TimelineModelAccess modelAccess
     ) {
-        return filterPostsByVerifiedType(
-                timelineItems,
-                typesToHide,
-                true,
-                true,
-                whitelist,
-                true,
-                modelAccess
-        );
+        return filterPostsByVerifiedType(timelineItems, typesToHide, true, true, whitelist, true, modelAccess);
     }
 
     static Object filterPostsByVerifiedType(
@@ -686,15 +579,7 @@ public final class NewXTimelineFilter {
             Set<String> whitelist,
             TimelineModelAccess modelAccess
     ) {
-        return filterPostsByVerifiedType(
-                timelineItems,
-                typesToHide,
-                filterTimeline,
-                filterThread,
-                whitelist,
-                true,
-                modelAccess
-        );
+        return filterPostsByVerifiedType(timelineItems, typesToHide, filterTimeline, filterThread, whitelist, true, modelAccess);
     }
 
     static Object filterPostsByVerifiedType(
@@ -708,41 +593,18 @@ public final class NewXTimelineFilter {
     ) {
         Set<String> types = parseVerifiedTypes(typesToHide);
         if (types.isEmpty() || (!filterTimeline && !filterThread)) return timelineItems;
-        FilterConfig config = new FilterConfig(
-                false,
-                false,
-                null,
-                Collections.emptySet(),
-                false,
-                false,
-                Collections.emptySet(),
-                HIDE_REPOSTS_OFF,
-                false,
-                false,
-                types,
-                whitelist == null ? Collections.emptySet() : whitelist,
-                allowFollowed,
-                filterTimeline,
-                filterThread,
-                modelAccess
-        );
+        FilterConfig config = FilterConfig.builder(modelAccess)
+                .verifiedTypesToHide(types)
+                .whitelist(whitelist)
+                .allowFollowedVerified(allowFollowed)
+                .filterTimeline(filterTimeline)
+                .filterThread(filterThread)
+                .build();
         return filterTimelineItems(timelineItems, config, null);
     }
 
     private static Set<String> parseVerifiedTypes(Set<String> typesToHide) {
-        if (typesToHide == null || typesToHide.isEmpty()) return Collections.emptySet();
-        Set<String> types = new HashSet<>();
-        for (String type : typesToHide) {
-            if (isSupportedVerifiedType(type)) types.add(type);
-        }
-        return types;
-    }
-
-    private static boolean isSupportedVerifiedType(String type) {
-        return VERIFIED_TYPE_BUSINESS.equals(type)
-                || VERIFIED_TYPE_GOVERNMENT.equals(type)
-                || VERIFIED_TYPE_USER.equals(type)
-                || VERIFIED_TYPE_UNKNOWN.equals(type);
+        return filterSupported(typesToHide, SUPPORTED_VERIFIED_TYPES);
     }
 
     public static Object filterAiGeneratedPosts(Object timelineItems) {
@@ -761,41 +623,24 @@ public final class NewXTimelineFilter {
     ) {
         Set<String> sources = parseAiSources(sourcesToHide);
         if (sources.isEmpty()) return timelineItems;
-        return filterTimelineItems(timelineItems, false, false, null, sources, false, false, modelAccess);
+        return filterTimelineItems(timelineItems, FilterConfig.builder(modelAccess).aiSourcesToHide(sources).build(), null);
     }
 
     private static Set<String> parseAiSources(Set<String> sourcesToHide) {
-        if (sourcesToHide == null || sourcesToHide.isEmpty()) return Collections.emptySet();
-        Set<String> sources = new HashSet<>();
-        for (String source : sourcesToHide) {
-            if (source != null && isSupportedAiSource(source)) sources.add(source);
-        }
-        return sources;
-    }
-
-    private static boolean isSupportedAiSource(String source) {
-        return AI_SOURCE_USER_MARKED.equals(source)
-                || AI_SOURCE_AUTO_DETECTED.equals(source)
-                || AI_SOURCE_NOT_IDENTIFIED.equals(source);
+        return filterSupported(sourcesToHide, SUPPORTED_AI_SOURCES);
     }
 
     private static Set<String> parseRecommendationModules(Set<String> configured) {
-        if (configured == null || configured.isEmpty()) return Collections.emptySet();
-        Set<String> parsed = new HashSet<>();
-        for (String module : configured) {
-            if (isSupportedRecommendationModule(module)) parsed.add(module);
-        }
-        return parsed.isEmpty() ? Collections.emptySet() : parsed;
+        return filterSupported(configured, SUPPORTED_REC_MODULES);
     }
 
-    private static boolean isSupportedRecommendationModule(String module) {
-        return REC_MODULE_STORIES.equals(module)
-                || REC_MODULE_COMMUNITY_TO_JOIN.equals(module)
-                || REC_MODULE_WHO_TO_SUBSCRIBE.equals(module)
-                || REC_MODULE_BOOKMARKED.equals(module)
-                || REC_MODULE_PINNED_TWEETS.equals(module)
-                || REC_MODULE_MESSAGE_PROMPT.equals(module)
-                || REC_MODULE_TOP_PEOPLE_SEARCH.equals(module);
+    private static Set<String> filterSupported(Set<String> configured, Set<String> allowed) {
+        if (configured == null || configured.isEmpty()) return Collections.emptySet();
+        Set<String> parsed = new HashSet<>();
+        for (String value : configured) {
+            if (value != null && allowed.contains(value)) parsed.add(value);
+        }
+        return parsed.isEmpty() ? Collections.emptySet() : parsed;
     }
 
     private static String normalizeHideRepostsMode(String mode) {
@@ -804,108 +649,6 @@ public final class NewXTimelineFilter {
         return HIDE_REPOSTS_OFF;
     }
 
-    private static Object filterTimelineItems(
-            Object timelineItems,
-            boolean filterPromotedItems,
-            boolean hideWhoToFollow,
-            PostFilterRuleStore.Snapshot ruleSnapshot,
-            TimelineModelAccess modelAccess
-    ) {
-        return filterTimelineItems(
-                timelineItems,
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                Collections.emptySet(),
-                false,
-                false,
-                modelAccess
-        );
-    }
-
-    private static Object filterTimelineItems(
-            Object timelineItems,
-            boolean filterPromotedItems,
-            boolean hideWhoToFollow,
-            PostFilterRuleStore.Snapshot ruleSnapshot,
-            Set<String> aiSourcesToHide,
-            boolean hideDiscoverMore,
-            boolean hideVideosForYou,
-            TimelineModelAccess modelAccess
-    ) {
-        return filterTimelineItems(
-                timelineItems,
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                aiSourcesToHide,
-                hideDiscoverMore,
-                hideVideosForYou,
-                Collections.emptySet(),
-                Collections.emptySet(),
-                modelAccess
-        );
-    }
-
-    private static Object filterTimelineItems(
-            Object timelineItems,
-            boolean filterPromotedItems,
-            boolean hideWhoToFollow,
-            PostFilterRuleStore.Snapshot ruleSnapshot,
-            Set<String> aiSourcesToHide,
-            boolean hideDiscoverMore,
-            boolean hideVideosForYou,
-            Set<String> verifiedTypesToHide,
-            Set<String> whitelist,
-            TimelineModelAccess modelAccess
-    ) {
-        return filterTimelineItems(
-                timelineItems,
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                aiSourcesToHide,
-                hideDiscoverMore,
-                hideVideosForYou,
-                verifiedTypesToHide,
-                whitelist,
-                false,
-                false,
-                modelAccess
-        );
-    }
-
-    private static Object filterTimelineItems(
-            Object timelineItems,
-            boolean filterPromotedItems,
-            boolean hideWhoToFollow,
-            PostFilterRuleStore.Snapshot ruleSnapshot,
-            Set<String> aiSourcesToHide,
-            boolean hideDiscoverMore,
-            boolean hideVideosForYou,
-            Set<String> verifiedTypesToHide,
-            Set<String> whitelist,
-            boolean filterTimeline,
-            boolean filterThread,
-            TimelineModelAccess modelAccess
-    ) {
-        return filterTimelineItems(
-                timelineItems,
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                aiSourcesToHide,
-                hideDiscoverMore,
-                hideVideosForYou,
-                verifiedTypesToHide,
-                whitelist,
-                filterTimeline,
-                filterThread,
-                modelAccess,
-                null
-        );
-    }
-
     static Object filterTimelineItems(
             Object timelineItems,
             boolean filterPromotedItems,
@@ -921,19 +664,9 @@ public final class NewXTimelineFilter {
             ResultMemo memo
     ) {
         return filterTimelineItems(
-                timelineItems,
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                aiSourcesToHide,
-                hideDiscoverMore,
-                false,
-                verifiedTypesToHide,
-                whitelist,
-                filterTimeline,
-                filterThread,
-                modelAccess,
-                memo
+                timelineItems, filterPromotedItems, hideWhoToFollow, ruleSnapshot,
+                aiSourcesToHide, hideDiscoverMore, false, verifiedTypesToHide,
+                whitelist, filterTimeline, filterThread, modelAccess, memo
         );
     }
 
@@ -952,24 +685,18 @@ public final class NewXTimelineFilter {
             TimelineModelAccess modelAccess,
             ResultMemo memo
     ) {
-        FilterConfig config = new FilterConfig(
-                filterPromotedItems,
-                hideWhoToFollow,
-                ruleSnapshot,
-                aiSourcesToHide,
-                hideDiscoverMore,
-                hideVideosForYou,
-                Collections.emptySet(),
-                HIDE_REPOSTS_OFF,
-                false,
-                false,
-                verifiedTypesToHide,
-                whitelist,
-                true,
-                filterTimeline,
-                filterThread,
-                modelAccess
-        );
+        FilterConfig config = FilterConfig.builder(modelAccess)
+                .filterPromotedItems(filterPromotedItems)
+                .hideWhoToFollow(hideWhoToFollow)
+                .ruleSnapshot(ruleSnapshot)
+                .aiSourcesToHide(aiSourcesToHide)
+                .hideDiscoverMore(hideDiscoverMore)
+                .hideVideosForYou(hideVideosForYou)
+                .verifiedTypesToHide(verifiedTypesToHide)
+                .whitelist(whitelist)
+                .filterTimeline(filterTimeline)
+                .filterThread(filterThread)
+                .build();
         return filterTimelineItems(timelineItems, config, memo);
     }
 
@@ -1156,41 +883,65 @@ public final class NewXTimelineFilter {
         private final boolean filterThread;
         private final TimelineModelAccess modelAccess;
 
-        private FilterConfig(
-                boolean filterPromotedItems,
-                boolean hideWhoToFollow,
-                PostFilterRuleStore.Snapshot ruleSnapshot,
-                Set<String> aiSourcesToHide,
-                boolean hideDiscoverMore,
-                boolean hideVideosForYou,
-                Set<String> hiddenRecommendationModules,
-                String hideRepostsMode,
-                boolean hideQuoteTweets,
-                boolean hideSocialProof,
-                Set<String> verifiedTypesToHide,
-                Set<String> whitelist,
-                boolean allowFollowedVerified,
-                boolean filterTimeline,
-                boolean filterThread,
-                TimelineModelAccess modelAccess
-        ) {
-            this.filterPromotedItems = filterPromotedItems;
-            this.hideWhoToFollow = hideWhoToFollow;
-            this.ruleSnapshot = ruleSnapshot;
-            this.aiSourcesToHide = aiSourcesToHide == null ? Collections.emptySet() : aiSourcesToHide;
-            this.hideDiscoverMore = hideDiscoverMore;
-            this.hideVideosForYou = hideVideosForYou;
+        private FilterConfig(Builder b) {
+            this.filterPromotedItems = b.filterPromotedItems;
+            this.hideWhoToFollow = b.hideWhoToFollow;
+            this.ruleSnapshot = b.ruleSnapshot;
+            this.aiSourcesToHide = b.aiSourcesToHide == null ? Collections.emptySet() : b.aiSourcesToHide;
+            this.hideDiscoverMore = b.hideDiscoverMore;
+            this.hideVideosForYou = b.hideVideosForYou;
             this.hiddenRecommendationModules =
-                    hiddenRecommendationModules == null ? Collections.emptySet() : hiddenRecommendationModules;
-            this.hideRepostsMode = normalizeHideRepostsMode(hideRepostsMode);
-            this.hideQuoteTweets = hideQuoteTweets;
-            this.hideSocialProof = hideSocialProof;
-            this.verifiedTypesToHide = verifiedTypesToHide == null ? Collections.emptySet() : verifiedTypesToHide;
-            this.whitelist = whitelist == null ? Collections.emptySet() : whitelist;
-            this.allowFollowedVerified = allowFollowedVerified;
-            this.filterTimeline = filterTimeline;
-            this.filterThread = filterThread;
-            this.modelAccess = modelAccess;
+                    b.hiddenRecommendationModules == null ? Collections.emptySet() : b.hiddenRecommendationModules;
+            this.hideRepostsMode = normalizeHideRepostsMode(b.hideRepostsMode);
+            this.hideQuoteTweets = b.hideQuoteTweets;
+            this.hideSocialProof = b.hideSocialProof;
+            this.verifiedTypesToHide = b.verifiedTypesToHide == null ? Collections.emptySet() : b.verifiedTypesToHide;
+            this.whitelist = b.whitelist == null ? Collections.emptySet() : b.whitelist;
+            this.allowFollowedVerified = b.allowFollowedVerified;
+            this.filterTimeline = b.filterTimeline;
+            this.filterThread = b.filterThread;
+            this.modelAccess = b.modelAccess;
+        }
+
+        private static Builder builder(TimelineModelAccess modelAccess) {
+            return new Builder(modelAccess);
+        }
+
+        private static final class Builder {
+            private final TimelineModelAccess modelAccess;
+            private boolean filterPromotedItems;
+            private boolean hideWhoToFollow;
+            private PostFilterRuleStore.Snapshot ruleSnapshot;
+            private Set<String> aiSourcesToHide = Collections.emptySet();
+            private boolean hideDiscoverMore;
+            private boolean hideVideosForYou;
+            private Set<String> hiddenRecommendationModules = Collections.emptySet();
+            private String hideRepostsMode = HIDE_REPOSTS_OFF;
+            private boolean hideQuoteTweets;
+            private boolean hideSocialProof;
+            private Set<String> verifiedTypesToHide = Collections.emptySet();
+            private Set<String> whitelist = Collections.emptySet();
+            private boolean allowFollowedVerified = true;
+            private boolean filterTimeline;
+            private boolean filterThread;
+
+            private Builder(TimelineModelAccess modelAccess) { this.modelAccess = modelAccess; }
+            private Builder filterPromotedItems(boolean v) { filterPromotedItems = v; return this; }
+            private Builder hideWhoToFollow(boolean v) { hideWhoToFollow = v; return this; }
+            private Builder ruleSnapshot(PostFilterRuleStore.Snapshot v) { ruleSnapshot = v; return this; }
+            private Builder aiSourcesToHide(Set<String> v) { aiSourcesToHide = v; return this; }
+            private Builder hideDiscoverMore(boolean v) { hideDiscoverMore = v; return this; }
+            private Builder hideVideosForYou(boolean v) { hideVideosForYou = v; return this; }
+            private Builder hiddenRecommendationModules(Set<String> v) { hiddenRecommendationModules = v; return this; }
+            private Builder hideRepostsMode(String v) { hideRepostsMode = v; return this; }
+            private Builder hideQuoteTweets(boolean v) { hideQuoteTweets = v; return this; }
+            private Builder hideSocialProof(boolean v) { hideSocialProof = v; return this; }
+            private Builder verifiedTypesToHide(Set<String> v) { verifiedTypesToHide = v; return this; }
+            private Builder whitelist(Set<String> v) { whitelist = v; return this; }
+            private Builder allowFollowedVerified(boolean v) { allowFollowedVerified = v; return this; }
+            private Builder filterTimeline(boolean v) { filterTimeline = v; return this; }
+            private Builder filterThread(boolean v) { filterThread = v; return this; }
+            private FilterConfig build() { return new FilterConfig(this); }
         }
 
         private boolean hasActiveFilters() {
@@ -1394,10 +1145,7 @@ public final class NewXTimelineFilter {
             try {
                 if (isPromoted(item, modelAccess)) return FilterResult.remove();
             } catch (RuntimeException exception) {
-                if (NewXLogger.isLoggingEnabled()) {
-                    logDiagnostic("promoted-item check", exception, "item=" + describeValue(item));
-                }
-                throw exception;
+                throw rethrowDiagnostic("promoted-item check", exception, "item", item);
             }
         }
 
@@ -1424,10 +1172,7 @@ public final class NewXTimelineFilter {
                         return FilterResult.remove();
                     }
                 } catch (RuntimeException exception) {
-                    if (NewXLogger.isLoggingEnabled()) {
-                        logDiagnostic("post keyword check", exception, "post=" + describeValue(item));
-                    }
-                    throw exception;
+                    throw rethrowDiagnostic("post keyword check", exception, "post", item);
                 }
             }
 
@@ -1458,10 +1203,7 @@ public final class NewXTimelineFilter {
                         return FilterResult.removeVerified();
                     }
                 } catch (RuntimeException exception) {
-                    if (NewXLogger.isLoggingEnabled()) {
-                        logDiagnostic("verified-author check", exception, "post=" + describeValue(item));
-                    }
-                    throw exception;
+                    throw rethrowDiagnostic("verified-author check", exception, "post", item);
                 }
             }
         }
@@ -1490,31 +1232,19 @@ public final class NewXTimelineFilter {
 
     private static boolean isForYouPost(Object post, TimelineModelAccess modelAccess) {
         String entryId = modelAccess.getPostEntryId(post);
-        if (entryId != null) {
-            String lowerEntry = entryId.toLowerCase(Locale.ROOT);
-            if (lowerEntry.startsWith("profile-")
-                    || lowerEntry.startsWith("conversationthread-")
-                    || lowerEntry.startsWith("conversation-")
-                    || lowerEntry.startsWith("list-")) {
-                return false;
-            }
+        if (entryId != null && startsWithAny(
+                entryId.toLowerCase(Locale.ROOT),
+                "profile-", "conversationthread-", "conversation-", "list-"
+        )) {
+            return false;
         }
         Object eventInfo = modelAccess.getPostClientEventInfo(post);
         if (eventInfo == null) return false;
         String info = eventInfo.toString().toLowerCase(Locale.ROOT);
-        if (info.contains("following")
-                || info.contains("latest")
-                || info.contains("chronological")
-                || info.contains("profile")
-                || info.contains("search")
-                || info.contains("bookmark")
-                || info.contains("list")) {
+        if (containsAny(info, "following", "latest", "chronological", "profile", "search", "bookmark", "list")) {
             return false;
         }
-        return info.contains("for_you")
-                || info.contains("foryou")
-                || info.contains("suggest_")
-                || info.contains("home");
+        return containsAny(info, "for_you", "foryou", "suggest_", "home");
     }
 
     static PostFilterRule.TimelineScope resolveTimelineScope(
@@ -1527,48 +1257,41 @@ public final class NewXTimelineFilter {
         Object eventInfo = modelAccess.getPostClientEventInfo(post);
         String info = eventInfo == null ? "" : eventInfo.toString().toLowerCase(Locale.ROOT);
 
-        if (lowerEntry.startsWith("search-")
-                || lowerEntry.startsWith("tweet-search-")
-                || info.contains("search")) {
+        if (startsWithAny(lowerEntry, "search-", "tweet-search-") || info.contains("search")) {
             return PostFilterRule.TimelineScope.SEARCH;
         }
-
         if (insideConversationModule
-                || lowerEntry.startsWith("conversationthread-")
-                || lowerEntry.startsWith("conversation-")
-                || info.contains("tweet_detail")
-                || info.contains("tweetdetail")
-                || info.contains("conversation")
-                || info.contains("replies")) {
+                || startsWithAny(lowerEntry, "conversationthread-", "conversation-")
+                || containsAny(info, "tweet_detail", "tweetdetail", "conversation", "replies")) {
             return PostFilterRule.TimelineScope.REPLIES;
         }
-
-        if (lowerEntry.startsWith("profile-")
-                || lowerEntry.startsWith("list-")
-                || info.contains("profile")
-                || info.contains("bookmark")
-                || info.contains("list")) {
+        if (startsWithAny(lowerEntry, "profile-", "list-") || containsAny(info, "profile", "bookmark", "list")) {
             return null;
         }
-
-        if (info.contains("following")
-                || info.contains("latest")
-                || info.contains("chronological")) {
+        if (containsAny(info, "following", "latest", "chronological")) {
             return PostFilterRule.TimelineScope.FOLLOWING;
         }
-
-        if (info.contains("for_you")
-                || info.contains("foryou")
-                || info.contains("suggest_")
-                || info.contains("home")) {
+        if (containsAny(info, "for_you", "foryou", "suggest_", "home")) {
             return PostFilterRule.TimelineScope.FOR_YOU;
         }
-
         if (modelAccess.getPostRepliedPostId(post) != null) {
             return PostFilterRule.TimelineScope.REPLIES;
         }
-
         return null;
+    }
+
+    private static boolean startsWithAny(String value, String... prefixes) {
+        for (String prefix : prefixes) {
+            if (value.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsAny(String value, String... needles) {
+        for (String needle : needles) {
+            if (value.contains(needle)) return true;
+        }
+        return false;
     }
 
     private static boolean matchesPostFilterRules(
@@ -1731,16 +1454,12 @@ public final class NewXTimelineFilter {
 
         Object verifiedType = modelAccess.getPostAuthorVerifiedType(post);
         if (verifiedType instanceof Enum<?> enumType && verifiedTypesToHide.contains(enumType.name())) {
-            boolean exempt = false;
-            if (allowFollowedVerified && modelAccess.isPostAuthorFollowed(post)) {
-                exempt = true;
-            } else if (whitelist != null && !whitelist.isEmpty()) {
-                String authorId = modelAccess.getPostAuthorId(post);
-                String authorScreenName = modelAccess.getPostAuthorScreenName(post);
-                if (VerifiedAccountWhitelistStore.matches(whitelist, authorId, authorScreenName)) {
-                    exempt = true;
-                }
-            }
+            boolean exempt = isVerifiedAuthorExempt(
+                    allowFollowedVerified && modelAccess.isPostAuthorFollowed(post),
+                    whitelist,
+                    () -> modelAccess.getPostAuthorId(post),
+                    () -> modelAccess.getPostAuthorScreenName(post)
+            );
             if (!exempt && !isOwnThreadReply(post, modelAccess)) {
                 return true;
             }
@@ -1752,21 +1471,27 @@ public final class NewXTimelineFilter {
             Object wrapperVerifiedType = modelAccess.getCanonicalPostAuthorVerifiedType(wrapper);
             if (wrapperVerifiedType instanceof Enum<?> enumType
                     && verifiedTypesToHide.contains(enumType.name())) {
-                if (allowFollowedVerified && modelAccess.isCanonicalPostAuthorFollowed(wrapper)) {
-                    return false;
-                }
-                if (whitelist != null && !whitelist.isEmpty()) {
-                    String wrapperAuthorId = modelAccess.getCanonicalPostAuthorId(wrapper);
-                    String wrapperScreenName = modelAccess.getCanonicalPostAuthorScreenName(wrapper);
-                    if (VerifiedAccountWhitelistStore.matches(whitelist, wrapperAuthorId, wrapperScreenName)) {
-                        return false;
-                    }
-                }
-                return true;
+                return !isVerifiedAuthorExempt(
+                        allowFollowedVerified && modelAccess.isCanonicalPostAuthorFollowed(wrapper),
+                        whitelist,
+                        () -> modelAccess.getCanonicalPostAuthorId(wrapper),
+                        () -> modelAccess.getCanonicalPostAuthorScreenName(wrapper)
+                );
             }
         }
 
         return false;
+    }
+
+    private static boolean isVerifiedAuthorExempt(
+            boolean followedAndAllowed,
+            Set<String> whitelist,
+            Supplier<String> authorIdSupplier,
+            Supplier<String> screenNameSupplier
+    ) {
+        if (followedAndAllowed) return true;
+        if (whitelist == null || whitelist.isEmpty()) return false;
+        return VerifiedAccountWhitelistStore.matches(whitelist, authorIdSupplier.get(), screenNameSupplier.get());
     }
 
     /**
@@ -1803,32 +1528,24 @@ public final class NewXTimelineFilter {
             TimelineModelAccess modelAccess
     ) {
         if (aiSourcesToHide == null || aiSourcesToHide.isEmpty()) return false;
-        if (matchesAiDisclosure(post, readDisclosure(post, modelAccess, 0), aiSourcesToHide, modelAccess)) {
-            return true;
+        for (int target = 0; target < 3; target++) {
+            if (matchesAiDisclosure(post, readDisclosure(post, modelAccess, target), aiSourcesToHide, modelAccess)) {
+                return true;
+            }
         }
-        if (matchesAiDisclosure(post, readDisclosure(post, modelAccess, 1), aiSourcesToHide, modelAccess)) {
-            return true;
-        }
-        return matchesAiDisclosure(post, readDisclosure(post, modelAccess, 2), aiSourcesToHide, modelAccess);
+        return false;
     }
 
     private static Object readDisclosure(Object post, TimelineModelAccess modelAccess, int target) {
         try {
             switch (target) {
-                case 0:
-                    return modelAccess.getContentDisclosure(post);
-                case 1:
-                    return modelAccess.getWrapperContentDisclosure(post);
-                case 2:
-                    return modelAccess.getQuotedContentDisclosure(post);
-                default:
-                    return null;
+                case 0: return modelAccess.getContentDisclosure(post);
+                case 1: return modelAccess.getWrapperContentDisclosure(post);
+                case 2: return modelAccess.getQuotedContentDisclosure(post);
+                default: return null;
             }
         } catch (RuntimeException exception) {
-            if (NewXLogger.isLoggingEnabled()) {
-                logDiagnostic("AI disclosure read", exception, "post=" + describeValue(post));
-            }
-            throw exception;
+            throw rethrowDiagnostic("AI disclosure read", exception, "post", post);
         }
     }
 
@@ -1937,22 +1654,7 @@ public final class NewXTimelineFilter {
                 );
             } catch (RuntimeException exception) {
                 markUncacheable();
-                if (NewXLogger.isLoggingEnabled()) {
-                    logFailure(
-                            "timeline module child",
-                            exception,
-                            childContext(
-                                    module,
-                                    childIndex,
-                                    originalChild,
-                                    originalItem,
-                                    config.filterPromotedItems,
-                                    config.hideWhoToFollow,
-                                    config.ruleSnapshot,
-                                    config.aiSourcesToHide
-                            )
-                    );
-                }
+                logChildFailure("timeline module child", exception, module, childIndex, originalChild, originalItem, config);
                 if (filteredChildren != null) filteredChildren.add(originalChild);
                 continue;
             }
@@ -2000,22 +1702,7 @@ public final class NewXTimelineFilter {
                 changed = true;
             } catch (RuntimeException exception) {
                 markUncacheable();
-                if (NewXLogger.isLoggingEnabled()) {
-                    logFailure(
-                            "timeline module child reconstruction",
-                            exception,
-                            childContext(
-                                    module,
-                                    childIndex,
-                                    originalChild,
-                                    result.item,
-                                    config.filterPromotedItems,
-                                    config.hideWhoToFollow,
-                                    config.ruleSnapshot,
-                                    config.aiSourcesToHide
-                            )
-                    );
-                }
+                logChildFailure("timeline module child reconstruction", exception, module, childIndex, originalChild, result.item, config);
                 if (filteredChildren != null) filteredChildren.add(originalChild);
             }
         }
@@ -2493,6 +2180,10 @@ public final class NewXTimelineFilter {
         return null;
     }
 
+    private static Object getNestedQuotedCanonicalPost(Object post) {
+        return null;
+    }
+
     private static String getCanonicalPostText(Object canonicalPost) {
         return null;
     }
@@ -2592,6 +2283,35 @@ public final class NewXTimelineFilter {
      */
     private static Object immutableList(List<Object> filtered) {
         return Collections.unmodifiableList(filtered);
+    }
+
+    private static RuntimeException rethrowDiagnostic(String operation, RuntimeException exception, String key, Object value) {
+        if (NewXLogger.isLoggingEnabled()) {
+            logDiagnostic(operation, exception, key + "=" + describeValue(value));
+        }
+        return exception;
+    }
+
+    private static void logChildFailure(
+            String operation,
+            RuntimeException exception,
+            Object module,
+            int childIndex,
+            Object child,
+            Object item,
+            FilterConfig config
+    ) {
+        if (NewXLogger.isLoggingEnabled()) {
+            logFailure(
+                    operation,
+                    exception,
+                    childContext(
+                            module, childIndex, child, item,
+                            config.filterPromotedItems, config.hideWhoToFollow,
+                            config.ruleSnapshot, config.aiSourcesToHide
+                    )
+            );
+        }
     }
 
     private static String childContext(

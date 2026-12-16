@@ -77,32 +77,20 @@ public final class WithheldBypass {
     private static final long WITHHELD_SPACE_WINDOW_MS = 15L * 60L * 1000L;
     private static final long RELAY_RETRY_BACKOFF_MS = 60L * 1000L;
 
-    private static final Map<String, Long> WITHHELD_KEYS = Collections.synchronizedMap(
-            new LinkedHashMap<String, Long>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
-                    return size() > CACHE_LIMIT;
-                }
-            }
-    );
+    private static final Map<String, Long> WITHHELD_KEYS = boundedLruCache();
+    private static final Map<String, String> TWEET_CACHE = boundedLruCache();
+    private static final Map<String, JSONObject> USER_CACHE = boundedLruCache();
 
-    private static final Map<String, String> TWEET_CACHE = Collections.synchronizedMap(
-            new LinkedHashMap<String, String>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-                    return size() > CACHE_LIMIT;
+    private static <V> Map<String, V> boundedLruCache() {
+        return Collections.synchronizedMap(
+                new LinkedHashMap<String, V>(64, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                        return size() > CACHE_LIMIT;
+                    }
                 }
-            }
-    );
-
-    private static final Map<String, JSONObject> USER_CACHE = Collections.synchronizedMap(
-            new LinkedHashMap<String, JSONObject>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, JSONObject> eldest) {
-                    return size() > CACHE_LIMIT;
-                }
-            }
-    );
+        );
+    }
 
     private static volatile boolean socksAuthInstalled;
     @Nullable
@@ -817,23 +805,14 @@ public final class WithheldBypass {
         } catch (IOException | RuntimeException ignored) {
             return response;
         }
-        String outputJson = rewriteGraphQlJson(
-                rawJson,
-                extractVar(origUrl, "rest_id", "postId", "focalTweetId", "tweetId", "tweet_id"),
-                extractStringVar(origUrl, "screen_name", "screenName"),
-                DEFAULT_FETCHER
-        );
+        String outputJson = rewriteGraphQlForUrl(origUrl, rawJson);
         if (outputJson.equals(rawJson)) {
             return response;
         }
         ResponseBody body = response.body();
         MediaType contentType = body != null ? body.contentType() : null;
         response.close();
-        return response.newBuilder()
-                .body(ResponseBody.create(outputJson, contentType))
-                .removeHeader("Content-Length")
-                .removeHeader("Content-Encoding")
-                .build();
+        return rebuildJsonResponse(response, outputJson, contentType);
     }
 
     private static Response inspectAndMaybeReplayGraphQl(
@@ -874,19 +853,31 @@ public final class WithheldBypass {
         String fullJson = body.string();
         MediaType contentType = body.contentType();
         directResp.close();
-        String outputJson = rewriteGraphQlJson(
-                fullJson,
-                extractVar(origUrl, "rest_id", "postId", "focalTweetId", "tweetId", "tweet_id"),
-                extractStringVar(origUrl, "screen_name", "screenName"),
-                DEFAULT_FETCHER
-        );
+        String outputJson = rewriteGraphQlForUrl(origUrl, fullJson);
         if (outputJson.equals(fullJson)) {
             return directResp.newBuilder()
                     .body(ResponseBody.create(fullJson, contentType))
                     .build();
         }
-        return directResp.newBuilder()
-                .body(ResponseBody.create(outputJson, contentType))
+        return rebuildJsonResponse(directResp, outputJson, contentType);
+    }
+
+    private static String rewriteGraphQlForUrl(HttpUrl origUrl, String json) {
+        return rewriteGraphQlJson(
+                json,
+                extractVar(origUrl, "rest_id", "postId", "focalTweetId", "tweetId", "tweet_id"),
+                extractStringVar(origUrl, "screen_name", "screenName"),
+                DEFAULT_FETCHER
+        );
+    }
+
+    private static Response rebuildJsonResponse(
+            Response original,
+            String json,
+            @Nullable MediaType contentType
+    ) {
+        return original.newBuilder()
+                .body(ResponseBody.create(json, contentType))
                 .removeHeader("Content-Length")
                 .removeHeader("Content-Encoding")
                 .build();
@@ -975,28 +966,12 @@ public final class WithheldBypass {
             if ("TweetTombstone".equals(typeName)) {
                 JSONObject tombstone = obj.optJSONObject("tombstone");
                 JSONObject textObj = tombstone != null ? tombstone.optJSONObject("text") : null;
-                String currentText = textObj != null ? textObj.optString("text", "") : "";
-                if (isWithheldNotice(currentText) && isDigits(nextTweetId)) {
-                    String unblocked = fetchFallbackTweetText(nextTweetId, fetcher);
-                    if (unblocked != null) {
-                        try {
-                            textObj.put("text", unblocked);
-                            changed = true;
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                if (replaceWithheldTweetNotice(textObj, "text", nextTweetId, fetcher)) {
+                    changed = true;
                 }
             } else if ("TweetUnavailable".equals(typeName)) {
-                String currentMsg = obj.optString("message", "");
-                if (isWithheldNotice(currentMsg) && isDigits(nextTweetId)) {
-                    String unblocked = fetchFallbackTweetText(nextTweetId, fetcher);
-                    if (unblocked != null) {
-                        try {
-                            obj.put("message", unblocked);
-                            changed = true;
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                if (replaceWithheldTweetNotice(obj, "message", nextTweetId, fetcher)) {
+                    changed = true;
                 }
             } else if ("User".equals(typeName)) {
                 if (patchWithheldUserObject(obj, contextScreenName, fetcher)) {
@@ -1072,22 +1047,8 @@ public final class WithheldBypass {
             }
         }
 
-        if (legacy != null) {
-            try {
-                if (hasWithheldCountries) {
-                    legacy.put("withheld_in_countries", new JSONArray());
-                    modified = true;
-                }
-                if (hasWithheldScope) {
-                    legacy.remove("withheld_scope");
-                    modified = true;
-                }
-                if (legacy.optBoolean("is_withheld_for_profile_policy", false)) {
-                    legacy.put("is_withheld_for_profile_policy", false);
-                    modified = true;
-                }
-            } catch (Throwable ignored) {
-            }
+        if (legacy != null && patchRestWithheldFields(legacy)) {
+            modified = true;
         }
 
         if (fxUser != null) {
@@ -1118,31 +1079,50 @@ public final class WithheldBypass {
                     modified = true;
                 }
 
-                String avatarUrl = fxUser.optString("avatar_url", "");
-                if (!avatarUrl.isEmpty()) {
-                    JSONObject avatar = userObj.optJSONObject("avatar");
-                    if (avatar == null) {
-                        avatar = new JSONObject();
-                        userObj.put("avatar", avatar);
-                    }
-                    avatar.put("image_url", avatarUrl);
+                if (updateNestedImageUrl(userObj, "avatar", fxUser.optString("avatar_url", ""))) {
                     modified = true;
                 }
-
-                String bannerUrl = fxUser.optString("banner_url", "");
-                if (!bannerUrl.isEmpty()) {
-                    JSONObject banner = userObj.optJSONObject("banner");
-                    if (banner == null) {
-                        banner = new JSONObject();
-                        userObj.put("banner", banner);
-                    }
-                    banner.put("image_url", bannerUrl);
+                if (updateNestedImageUrl(userObj, "banner", fxUser.optString("banner_url", ""))) {
                     modified = true;
                 }
             } catch (Throwable ignored) {
             }
         }
         return modified;
+    }
+
+    private static boolean replaceWithheldTweetNotice(
+            @Nullable JSONObject targetObj,
+            String fieldKey,
+            @Nullable String tweetId,
+            FallbackFetcher fetcher
+    ) {
+        if (targetObj == null || !isDigits(tweetId)) return false;
+        String currentText = targetObj.optString(fieldKey, "");
+        if (!isWithheldNotice(currentText)) return false;
+        String unblocked = fetchFallbackTweetText(tweetId, fetcher);
+        if (unblocked == null) return false;
+        try {
+            targetObj.put(fieldKey, unblocked);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean updateNestedImageUrl(
+            JSONObject userObj,
+            String fieldName,
+            String url
+    ) throws Exception {
+        if (url.isEmpty()) return false;
+        JSONObject nested = userObj.optJSONObject(fieldName);
+        if (nested == null) {
+            nested = new JSONObject();
+            userObj.put(fieldName, nested);
+        }
+        nested.put("image_url", url);
+        return true;
     }
 
     static boolean isWithheldNotice(@Nullable String text) {
@@ -1197,40 +1177,30 @@ public final class WithheldBypass {
 
     @Nullable
     private static String extractVar(HttpUrl url, String... keys) {
-        try {
-            String varsStr = url.queryParameter("variables");
-            if (varsStr != null && !varsStr.isEmpty()) {
-                JSONObject vars = new JSONObject(varsStr);
-                for (String key : keys) {
-                    String val = vars.optString(key, "");
-                    if (isDigits(val)) return val;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        for (String key : keys) {
-            String qp = url.queryParameter(key);
-            if (isDigits(qp)) return qp;
-        }
-        return null;
+        return extractQueryOrVariable(url, true, keys);
     }
 
     @Nullable
     private static String extractStringVar(HttpUrl url, String... keys) {
+        return extractQueryOrVariable(url, false, keys);
+    }
+
+    @Nullable
+    private static String extractQueryOrVariable(HttpUrl url, boolean digitsOnly, String... keys) {
         try {
             String varsStr = url.queryParameter("variables");
             if (varsStr != null && !varsStr.isEmpty()) {
                 JSONObject vars = new JSONObject(varsStr);
                 for (String key : keys) {
                     String val = vars.optString(key, "");
-                    if (!val.isEmpty()) return val;
+                    if (digitsOnly ? isDigits(val) : !val.isEmpty()) return val;
                 }
             }
         } catch (Throwable ignored) {
         }
         for (String key : keys) {
             String qp = url.queryParameter(key);
-            if (qp != null && !qp.isEmpty()) return qp;
+            if (digitsOnly ? isDigits(qp) : (qp != null && !qp.isEmpty())) return qp;
         }
         return null;
     }
@@ -1310,11 +1280,7 @@ public final class WithheldBypass {
                 String screenName = author != null ? author.optString("screen_name", "") : "";
                 String name = author != null ? author.optString("name", "") : "";
                 if (!text.isEmpty()) {
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("[Unblocked]");
-                    if (!screenName.isEmpty()) sb.append(" @").append(screenName);
-                    if (!name.isEmpty()) sb.append(" (").append(name).append(")");
-                    sb.append(":\n").append(text);
+                    StringBuilder sb = formatUnblockedPost(text, screenName, name);
 
                     JSONObject media = tweet.optJSONObject("media");
                     JSONArray allMedia = media != null ? media.optJSONArray("all") : null;
@@ -1331,18 +1297,24 @@ public final class WithheldBypass {
 
             String vxText = root.optString("text", "");
             if (!vxText.isEmpty()) {
-                String screenName = root.optString("user_screen_name", "");
-                String name = root.optString("user_name", "");
-                StringBuilder sb = new StringBuilder();
-                sb.append("[Unblocked]");
-                if (!screenName.isEmpty()) sb.append(" @").append(screenName);
-                if (!name.isEmpty()) sb.append(" (").append(name).append(")");
-                sb.append(":\n").append(vxText);
-                return sb.toString();
+                return formatUnblockedPost(
+                        vxText,
+                        root.optString("user_screen_name", ""),
+                        root.optString("user_name", "")
+                ).toString();
             }
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static StringBuilder formatUnblockedPost(String text, String screenName, String name) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[Unblocked]");
+        if (!screenName.isEmpty()) sb.append(" @").append(screenName);
+        if (!name.isEmpty()) sb.append(" (").append(name).append(")");
+        sb.append(":\n").append(text);
+        return sb;
     }
 
     static boolean isTelemetryOrRoutinePath(@Nullable String path) {
@@ -1473,8 +1445,8 @@ public final class WithheldBypass {
             return false;
         }
         if (rawJson.contains("\"is_withheld_for_profile_policy\":true")
-                || hasNonEmptyJsonArrayField(rawJson, "withheld_in_countries")
-                || hasNonNullJsonStringField(rawJson, "withheld_scope")) {
+                || hasNonEmptyJsonField(rawJson, "withheld_in_countries", true)
+                || hasNonEmptyJsonField(rawJson, "withheld_scope", false)) {
             return true;
         }
         String lower = rawJson.toLowerCase(Locale.US);
@@ -1489,46 +1461,22 @@ public final class WithheldBypass {
         return mentionsWithheld && lower.contains("withheld in ");
     }
 
-    private static boolean hasNonEmptyJsonArrayField(String json, String fieldName) {
+    private static boolean hasNonEmptyJsonField(String json, String fieldName, boolean isArray) {
         String key = "\"" + fieldName + "\"";
         int idx = 0;
         while ((idx = json.indexOf(key, idx)) != -1) {
             idx += key.length();
             int colon = json.indexOf(':', idx);
-            if (colon == -1) {
-                break;
-            }
+            if (colon == -1) break;
             int p = colon + 1;
-            while (p < json.length() && Character.isWhitespace(json.charAt(p))) {
-                p++;
-            }
-            if (p < json.length() && json.charAt(p) == '[') {
-                int q = p + 1;
-                while (q < json.length() && Character.isWhitespace(json.charAt(q))) {
-                    q++;
+            while (p < json.length() && Character.isWhitespace(json.charAt(p))) p++;
+            if (isArray) {
+                if (p < json.length() && json.charAt(p) == '[') {
+                    int q = p + 1;
+                    while (q < json.length() && Character.isWhitespace(json.charAt(q))) q++;
+                    if (q < json.length() && json.charAt(q) != ']') return true;
                 }
-                if (q < json.length() && json.charAt(q) != ']') {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasNonNullJsonStringField(String json, String fieldName) {
-        String key = "\"" + fieldName + "\"";
-        int idx = 0;
-        while ((idx = json.indexOf(key, idx)) != -1) {
-            idx += key.length();
-            int colon = json.indexOf(':', idx);
-            if (colon == -1) {
-                break;
-            }
-            int p = colon + 1;
-            while (p < json.length() && Character.isWhitespace(json.charAt(p))) {
-                p++;
-            }
-            if (p + 1 < json.length() && json.charAt(p) == '"' && json.charAt(p + 1) != '"') {
+            } else if (p + 1 < json.length() && json.charAt(p) == '"' && json.charAt(p + 1) != '"') {
                 return true;
             }
         }

@@ -3,7 +3,7 @@ package app.crimera.patches.newx.misc.navbar
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.newx.misc.drawer.DrawerItemModel
 import app.crimera.patches.newx.misc.drawer.mutableMethod
-import app.crimera.patches.newx.misc.drawer.requireDrawerItemModel
+import app.crimera.patches.newx.misc.drawer.resolvedDrawerItemModel
 import app.crimera.patches.newx.misc.drawer.toJavaClassName
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.misc.featureflags.featureFlagPatch
@@ -201,7 +201,7 @@ val customizeNewXNavBarPatch =
             injectNavBarFilter(resolveNewXNavBarFilterTarget(tabDataMatch))
 
             // Destinations are drawer item classes mapped from DrawerItemModel.
-            val itemModel = requireDrawerItemModel()
+            val itemModel = resolvedDrawerItemModel()
             val destinations =
                 NAV_BAR_DESTINATIONS.mapNotNull { spec ->
                     val hasPrimary = hasResourceId(ResourceType.STRING, spec.titleResourceName)
@@ -221,7 +221,14 @@ val customizeNewXNavBarPatch =
             val iconDrawables = resolveIconDrawables(iconFields)
 
             val landingClasses = buildList {
-                classDefForEach { if (it.type.startsWith(LANDING_SCOPE)) add(it) }
+                classDefForEach {
+                    if (it.type.startsWith(LANDING_SCOPE) &&
+                        !AccessFlags.INTERFACE.isSet(it.accessFlags) &&
+                        !AccessFlags.ABSTRACT.isSet(it.accessFlags)
+                    ) {
+                        add(it)
+                    }
+                }
             }
             val landingDispatch =
                 resolveLandingEventDispatch(
@@ -561,6 +568,11 @@ internal fun extractLandingEventSingletons(method: Method): Map<String, FieldRef
     val eventParamRegister = implementation.registerCount - paramWidth
     val fieldsByType = linkedMapOf<String, MutableSet<FieldReference>>()
 
+    val sgetObjectIndices = buildList {
+        code.forEachIndexed { idx, insn ->
+            if (insn.opcode == Opcode.SGET_OBJECT) add(idx)
+        }
+    }
     code.forEachIndexed { index, instruction ->
         val singletonRegister: Int =
             when (instruction.opcode) {
@@ -592,10 +604,9 @@ internal fun extractLandingEventSingletons(method: Method): Map<String, FieldRef
             }
 
         val writerFields = mutableListOf<FieldReference>()
-        for (previous in code.indices) {
+        for (previous in sgetObjectIndices) {
             val candidate = code[previous]
-            if (candidate.opcode == Opcode.SGET_OBJECT &&
-                method.provesValueFromInstruction(
+            if (method.provesValueFromInstruction(
                     previous,
                     (candidate as OneRegisterInstruction).registerA,
                     index,

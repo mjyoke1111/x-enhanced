@@ -7,7 +7,9 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -17,25 +19,56 @@ import app.morphe.extension.newx.translation.TranslatorConfig.CustomType;
 
 public final class LingvaProvider implements TranslationProvider {
     public static final String DEFAULT_URL = "https://lingva.ml";
+    static final List<String> BUILT_IN_MIRRORS = Collections.unmodifiableList(Arrays.asList(
+            DEFAULT_URL,
+            "https://lingva.lunar.icu",
+            "https://lingva.thedaviddelta.com",
+            "https://translate.plausibility.cloud"
+    ));
+    static final String MIRRORS_DOWN_MESSAGE =
+            "Public Lingva instances are currently blocked or down; add a self-hosted Lingva URL in Translator settings";
+    private static final String USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
+    private static final String ACCEPT = "application/json";
     private static final int MAX_CHUNK_CODE_POINTS = 1_500;
+
+    @FunctionalInterface
+    interface GetExecutor {
+        String get(String url, Map<String, String> headers) throws IOException;
+    }
 
     private final String id;
     private final String displayName;
     private final String baseUrl;
     private final String apiKey;
+    private final boolean isBuiltInMirrorChain;
+    private final GetExecutor getExecutor;
 
     public LingvaProvider() {
+        this((GetExecutor) TranslationHttp::get);
+    }
+
+    LingvaProvider(GetExecutor getExecutor) {
         this.id = TranslatorConfig.LINGVA_ID;
         this.displayName = "Lingva";
         this.baseUrl = DEFAULT_URL;
         this.apiKey = "";
+        this.isBuiltInMirrorChain = true;
+        this.getExecutor = getExecutor;
     }
 
     public LingvaProvider(CustomProvider provider) {
+        this(provider, TranslationHttp::get);
+    }
+
+    LingvaProvider(CustomProvider provider, GetExecutor getExecutor) {
         this.id = provider.id;
         this.displayName = provider.name;
         this.baseUrl = TranslatorConfig.normalizeCustomUrl(CustomType.LINGVA, provider.url);
         this.apiKey = provider.apiKey == null ? "" : provider.apiKey;
+        this.isBuiltInMirrorChain = false;
+        this.getExecutor = getExecutor;
     }
 
     @Override
@@ -66,14 +99,13 @@ public final class LingvaProvider implements TranslationProvider {
         StringBuilder translated = new StringBuilder();
         String detectedSource = null;
         translated.append(segmented.prefix);
+        Map<String, String> headers = buildHeaders();
         for (TranslationChunk chunk : segmented.chunks) {
             if (chunk.text.trim().isEmpty()) {
                 translated.append(chunk.text).append(chunk.separator);
                 continue;
             }
-            String url = buildEndpointUrl(baseUrl, sourceHint, targetLanguage, chunk.text);
-            String response = TranslationHttp.get(url, buildHeaders());
-            TranslationResult result = parseResponse(response);
+            TranslationResult result = translateChunk(chunk.text, sourceHint, targetLanguage, headers);
             translated.append(result.text);
             translated.append(chunk.separator);
             if (detectedSource == null && result.sourceLanguage != null) {
@@ -84,16 +116,41 @@ public final class LingvaProvider implements TranslationProvider {
         return new TranslationResult(translated.toString(), detectedSource);
     }
 
+    private TranslationResult translateChunk(
+            String chunkText,
+            String sourceHint,
+            String targetLanguage,
+            Map<String, String> headers
+    ) throws IOException {
+        if (!isBuiltInMirrorChain) {
+            String url = buildEndpointUrl(baseUrl, sourceHint, targetLanguage, chunkText);
+            return parseResponse(getExecutor.get(url, headers));
+        }
+        IOException lastFailure = null;
+        for (String mirror : BUILT_IN_MIRRORS) {
+            try {
+                String url = buildEndpointUrl(mirror, sourceHint, targetLanguage, chunkText);
+                return parseResponse(getExecutor.get(url, headers));
+            } catch (IOException failure) {
+                lastFailure = failure;
+            }
+        }
+        throw new IOException(MIRRORS_DOWN_MESSAGE, lastFailure);
+    }
+
     @Override
     public TranslationResult translatePost(String postId, String postText, String targetLanguage) throws IOException {
         return translateText(postText, null, targetLanguage);
     }
 
     Map<String, String> buildHeaders() {
-        if (apiKey == null || apiKey.isEmpty()) {
-            return Collections.emptyMap();
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", USER_AGENT);
+        headers.put("Accept", ACCEPT);
+        if (apiKey != null && !apiKey.isEmpty()) {
+            headers.put("Authorization", "Bearer " + apiKey);
         }
-        return Collections.singletonMap("Authorization", "Bearer " + apiKey);
+        return Collections.unmodifiableMap(headers);
     }
 
     static String lingvaLanguage(String languageTag) {

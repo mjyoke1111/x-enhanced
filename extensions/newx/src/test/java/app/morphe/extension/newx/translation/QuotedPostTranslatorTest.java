@@ -41,6 +41,8 @@ public final class QuotedPostTranslatorTest {
         TranslationCache.clear();
         QuotedPostTranslator.clearStates();
         PostTranslator.clearProviderCooldownsForTest();
+        PostTranslator.googleProviderForTest = null;
+        PostTranslator.bingProviderForTest = null;
         PostTranslator.composeBridgeForTest = null;
         QuotedPostTranslator.quotedResultBuilderForTest = null;
         Utils.reset();
@@ -51,6 +53,8 @@ public final class QuotedPostTranslatorTest {
     public void tearDown() throws ReflectiveOperationException {
         Utils.reset();
         PostTranslator.composeBridgeForTest = null;
+        PostTranslator.googleProviderForTest = null;
+        PostTranslator.bingProviderForTest = null;
         QuotedPostTranslator.quotedResultBuilderForTest = null;
         PostTranslator.clearProviderCooldownsForTest();
         QuotedPostTranslator.clearStates();
@@ -75,6 +79,80 @@ public final class QuotedPostTranslatorTest {
         putBooleanSetting(PostTranslator.AUTO_SETTING, false);
         putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, true);
         assertFalse(QuotedPostTranslator.isEnabled());
+    }
+
+    @Test
+    public void isNestedEnabledRequiresMainAutoTranslateAndHonorsNestedToggle() throws ReflectiveOperationException {
+        assertFalse(QuotedPostTranslator.isNestedEnabled());
+
+        // Enabled automatically when main auto-translate turns on (nested_quoted_auto defaults true).
+        putBooleanSetting(PostTranslator.AUTO_SETTING, true);
+        assertTrue(QuotedPostTranslator.isNestedEnabled());
+
+        // Can be disabled independently while outer quoted_auto remains enabled.
+        putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, true);
+        putBooleanSetting(QuotedPostTranslator.NESTED_QUOTED_AUTO_SETTING, false);
+        assertTrue(QuotedPostTranslator.isEnabled());
+        assertFalse(QuotedPostTranslator.isNestedEnabled());
+
+        // Turning nested_quoted_auto on while quoted_auto is off stays enabled independently.
+        putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, false);
+        putBooleanSetting(QuotedPostTranslator.NESTED_QUOTED_AUTO_SETTING, true);
+        assertFalse(QuotedPostTranslator.isEnabled());
+        assertTrue(QuotedPostTranslator.isNestedEnabled());
+
+        // Turning main auto-translate off disables nested_quoted_auto regardless of sub-toggle.
+        putBooleanSetting(PostTranslator.AUTO_SETTING, false);
+        assertFalse(QuotedPostTranslator.isNestedEnabled());
+    }
+
+    @Test
+    public void translateNestedQuotedPostHonorsNestedToggleIndependently() throws ReflectiveOperationException {
+        putBooleanSetting(PostTranslator.AUTO_SETTING, true);
+        putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, false);
+        putBooleanSetting(QuotedPostTranslator.NESTED_QUOTED_AUTO_SETTING, true);
+
+        TranslationProvider stubGoogle = new GoogleProvider();
+        PostTranslator.googleProviderForTest = stubGoogle;
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            String target = PostTranslator.resolveTargetLanguage();
+            TranslationCache.put(
+                    stubGoogle, null, target, "これはネストされた引用です",
+                    new TranslationResult("Cached nested quote", "ja")
+            );
+
+            PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(new ArrayList<>());
+            QuotedPostTranslator.quotedResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                    new QuotedPostTranslator.QuotedResult(display, "NESTED_RANGE", new Object());
+
+            Object outer = QuotedPostTranslator.translateQuotedPost("これはネストされた引用です", "ORIG_RANGE", "ORIG_ENT");
+            assertNull(outer);
+
+            Object nested = QuotedPostTranslator.translateNestedQuotedPost(
+                    "これはネストされた引用です",
+                    "ORIG_RANGE",
+                    "ORIG_ENT"
+            );
+            assertTrue(nested instanceof QuotedPostTranslator.QuotedResult);
+            assertEquals("Cached nested quote", QuotedPostTranslator.resultText(nested));
+            assertEquals("NESTED_RANGE", QuotedPostTranslator.resultDisplayTextRange(nested));
+
+            // Disabling nested_quoted_auto restores original text, range, and entities on recomposition.
+            putBooleanSetting(QuotedPostTranslator.NESTED_QUOTED_AUTO_SETTING, false);
+            Object restored = QuotedPostTranslator.translateNestedQuotedPost(
+                    QuotedPostTranslator.resultText(nested),
+                    QuotedPostTranslator.resultDisplayTextRange(nested),
+                    QuotedPostTranslator.resultEntityList(nested)
+            );
+            assertTrue(restored instanceof QuotedPostTranslator.QuotedResult);
+            assertEquals("これはネストされた引用です", QuotedPostTranslator.resultText(restored));
+            assertEquals("ORIG_RANGE", QuotedPostTranslator.resultDisplayTextRange(restored));
+            assertEquals("ORIG_ENT", QuotedPostTranslator.resultEntityList(restored));
+        } finally {
+            Locale.setDefault(previous);
+        }
     }
 
     @Test
@@ -407,6 +485,7 @@ public final class QuotedPostTranslatorTest {
         map.remove(PostTranslator.BILINGUAL_SETTING);
         map.remove(PostTranslator.FALLBACK_GOOGLE_SETTING);
         map.remove(QuotedPostTranslator.QUOTED_AUTO_SETTING);
+        map.remove(QuotedPostTranslator.NESTED_QUOTED_AUTO_SETTING);
     }
 
     @SuppressWarnings("unchecked")

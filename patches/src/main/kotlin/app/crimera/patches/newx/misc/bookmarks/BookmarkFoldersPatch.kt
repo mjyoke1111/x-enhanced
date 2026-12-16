@@ -9,7 +9,6 @@ import app.crimera.patches.common.parameterDescriptors
 import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.scopedMatchAll
-import app.crimera.patches.common.scopedMatchAllOrNull
 import app.crimera.patches.newx.misc.drawer.DrawerRowContent
 import app.crimera.patches.newx.misc.drawer.DrawerRowIcon
 import app.crimera.patches.newx.misc.drawer.IconGatedRowBlock
@@ -29,7 +28,9 @@ import app.crimera.patches.newx.models.fieldForToStringLabel
 import app.crimera.patches.newx.models.newXInlineActionModelResolutionPatch
 import app.crimera.patches.newx.models.newXPostMediaModelResolutionPatch
 import app.crimera.patches.newx.models.newXPostModelResolutionPatch
+import app.crimera.patches.newx.models.patchBridge
 import app.crimera.patches.newx.models.readModelAccessor
+import app.crimera.patches.newx.models.requireBridge
 import app.crimera.patches.newx.models.resolveFieldAccessor
 import app.crimera.patches.newx.models.resolvedNewXInlineActionModels
 import app.crimera.patches.newx.models.resolvedNewXInlineMediaModels
@@ -96,13 +97,29 @@ private val DIRECT_INVOKES = setOf(Opcode.INVOKE_DIRECT, Opcode.INVOKE_DIRECT_RA
 
 private const val DID_LONG_CLICK_INLINE_ACTION_LABEL = "DidLongClickInlineActionEntry(inlineActionEntry="
 
-private object DidLongClickInlineActionEntryFingerprint : Fingerprint(
-    definingClass = "Lcom/x/inlineactionbar/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string(DID_LONG_CLICK_INLINE_ACTION_LABEL)),
-)
+private fun toStringFingerprint(definingClass: String, label: String): Fingerprint =
+    Fingerprint(
+        definingClass = definingClass,
+        name = "toString",
+        returnType = STRING_DESCRIPTOR,
+        parameters = emptyList(),
+        filters = listOf(string(label)),
+    )
+
+private fun clinitStringFingerprint(value: String): Fingerprint =
+    Fingerprint(
+        name = "<clinit>",
+        filters = listOf(string(value)),
+    )
+
+private fun MethodReference.paramDescriptors(): List<String> =
+    parameterTypes.map(CharSequence::toString)
+
+private fun List<String>.ctorWordCount(): Int =
+    1 + sumOf { if (it == "J" || it == "D") 2 else 1 }
+
+private val DidLongClickInlineActionEntryFingerprint =
+    toStringFingerprint("Lcom/x/inlineactionbar/", DID_LONG_CLICK_INLINE_ACTION_LABEL)
 
 private object SafeNavigateToFingerprint : Fingerprint(
     returnType = "V",
@@ -112,25 +129,17 @@ private object SafeNavigateToFingerprint : Fingerprint(
     ),
 )
 
-private object PostDetailFromIdSerializerFingerprint : Fingerprint(
-    name = "<clinit>",
-    filters = listOf(string("com.x.navigation.PostDetailArgs.FromId")),
-)
+private val PostDetailFromIdSerializerFingerprint =
+    clinitStringFingerprint("com.x.navigation.PostDetailArgs.FromId")
 
-private object MediaGalleryArgsSerializerFingerprint : Fingerprint(
-    name = "<clinit>",
-    filters = listOf(string("com.x.navigation.MediaGalleryArgs")),
-)
+private val MediaGalleryArgsSerializerFingerprint =
+    clinitStringFingerprint("com.x.navigation.MediaGalleryArgs")
 
-private object MediaGalleryReferrerSerializerFingerprint : Fingerprint(
-    name = "<clinit>",
-    filters = listOf(string("com.x.navigation.MediaGalleryArgs.Referrer")),
-)
+private val MediaGalleryReferrerSerializerFingerprint =
+    clinitStringFingerprint("com.x.navigation.MediaGalleryArgs.Referrer")
 
-private object ContextualPostSerializerFingerprint : Fingerprint(
-    name = "<clinit>",
-    filters = listOf(string("com.x.models.ContextualPost")),
-)
+private val ContextualPostSerializerFingerprint =
+    clinitStringFingerprint("com.x.models.ContextualPost")
 
 private object KotlinxJsonEncodeFingerprint : Fingerprint(
     definingClass = "Lkotlinx/serialization/json/",
@@ -144,29 +153,14 @@ private object KotlinxJsonEncodeFingerprint : Fingerprint(
     },
 )
 
-private object CanonicalPostToStringFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("CanonicalPost(id=")),
-)
+private val CanonicalPostToStringFingerprint =
+    toStringFingerprint("Lcom/x/models/", "CanonicalPost(id=")
 
-private object NotePostContentFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("NotePost(postEntityList=")),
-)
+private val NotePostContentFingerprint =
+    toStringFingerprint("Lcom/x/models/", "NotePost(postEntityList=")
 
-private object MinimalUserFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("MinimalUser(id=")),
-)
+private val MinimalUserFingerprint =
+    toStringFingerprint("Lcom/x/models/", "MinimalUser(id=")
 
 @Suppress("unused")
 val newXBookmarkFoldersPatch =
@@ -453,17 +447,14 @@ private fun patchPerformBookmarkBridge(
         defaultMask = defaultMask or (1 shl (i - 1))
     }
 
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "performBookmark",
         parameters = listOf(OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR),
         returnType = "V",
         minLocals = params.size,
-    )
-    val actionRepoParam = bridge.p0Register
-    val postParam = bridge.p0Register + 1
-
-    bridge.insertHook(0, relocateBranchTargets = false) {
+    ) { bridge ->
+        val actionRepoParam = bridge.p0Register
+        val postParam = bridge.p0Register + 1
         params.forEachIndexed { i, type ->
             when {
                 i == 0 -> {
@@ -547,6 +538,37 @@ private fun resolvePostDetailFromIdConstructor(): MethodReference {
     )
 }
 
+private fun Block.emitTypedCtorArgs(
+    params: List<String>,
+    custom: (index: Int, reg: Int) -> Int?,
+) {
+    var reg = 1
+    params.forEachIndexed { i, type ->
+        reg += custom(i, reg) ?: if (type == "J" || type == "D") {
+            constLong(reg, 0L)
+            2
+        } else {
+            constInt(reg, 0)
+            1
+        }
+    }
+}
+
+private fun Block.emitSafeNavigateTo(
+    navigatorParam: Int,
+    navigatorInterface: String,
+    navArgsInterface: String,
+    safeNavigateTo: MethodReference,
+) {
+    // Route sits in v0; copy navigator into v1, false into v2, and invoke safeNavigateTo.
+    move(1, navigatorParam, OBJECT_DESCRIPTOR)
+    checkCast(1, navigatorInterface)
+    checkCast(0, navArgsInterface)
+    constInt(2, 0)
+    invokeStatic(safeNavigateTo, 1, 0, 2)
+    returnVoid()
+}
+
 private fun patchNavigateToPostBridge(
     bridgeClass: MutableClass,
     safeNavigateTo: MethodReference,
@@ -554,55 +576,38 @@ private fun patchNavigateToPostBridge(
     navArgsInterface: String,
     postDetailFromIdCtor: MethodReference,
 ) {
-    val params = postDetailFromIdCtor.parameterTypes.map(CharSequence::toString)
+    val params = postDetailFromIdCtor.paramDescriptors()
     val maskIdx = params.lastIndex
     var defaultMask = 0
     for (i in 1 until maskIdx) {
         defaultMask = defaultMask or (1 shl i)
     }
-    val totalCtorWords = 1 + params.sumOf { if (it == "J" || it == "D") 2 else 1 }
+    val totalCtorWords = params.ctorWordCount()
 
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "navigateToPost",
         parameters = listOf(OBJECT_DESCRIPTOR, "J"),
         returnType = "V",
         minLocals = maxOf(totalCtorWords, 3),
-    )
-    val navigatorParam = bridge.p0Register
-    val postIdParam = bridge.p0Register + 1
-
-    bridge.insertHook(0, relocateBranchTargets = false) {
+    ) { bridge ->
+        val navigatorParam = bridge.p0Register
+        val postIdParam = bridge.p0Register + 1
         newInstance(0, postDetailFromIdCtor.definingClass)
-        var reg = 1
-        params.forEachIndexed { i, type ->
-            when {
-                i == 0 -> {
+        emitTypedCtorArgs(params) { i, reg ->
+            when (i) {
+                0 -> {
                     move(reg, postIdParam, "J")
-                    reg += 2
+                    2
                 }
-                i == maskIdx -> {
+                maskIdx -> {
                     constInt(reg, defaultMask)
-                    reg += 1
+                    1
                 }
-                type == "J" || type == "D" -> {
-                    constLong(reg, 0L)
-                    reg += 2
-                }
-                else -> {
-                    constInt(reg, 0)
-                    reg += 1
-                }
+                else -> null
             }
         }
         invokeDirect(postDetailFromIdCtor, *IntArray(totalCtorWords) { it })
-        // Route sits in v0; copy navigator into v1, false into v2, and invoke safeNavigateTo.
-        move(1, navigatorParam, OBJECT_DESCRIPTOR)
-        checkCast(1, navigatorInterface)
-        checkCast(0, navArgsInterface)
-        constInt(2, 0)
-        invokeStatic(safeNavigateTo, 1, 0, 2)
-        returnVoid()
+        emitSafeNavigateTo(navigatorParam, navigatorInterface, navArgsInterface, safeNavigateTo)
     }
 }
 
@@ -632,46 +637,35 @@ private fun patchCreateImageMediaBridge(
     bridgeClass: MutableClass,
     imageMediaCtor: MethodReference,
 ) {
-    val params = imageMediaCtor.parameterTypes.map(CharSequence::toString)
-    val totalCtorWords = 1 + params.sumOf { if (it == "J" || it == "D") 2 else 1 }
+    val params = imageMediaCtor.paramDescriptors()
+    val totalCtorWords = params.ctorWordCount()
 
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "createImageMedia",
         parameters = listOf(STRING_DESCRIPTOR, STRING_DESCRIPTOR),
         returnType = OBJECT_DESCRIPTOR,
         minLocals = maxOf(totalCtorWords, 4),
-    )
-    val mediaIdParam = bridge.p0Register
-    val imageUrlParam = bridge.p0Register + 1
-
-    bridge.insertHook(0, relocateBranchTargets = false) {
+    ) { bridge ->
+        val mediaIdParam = bridge.p0Register
+        val imageUrlParam = bridge.p0Register + 1
         newInstance(0, imageMediaCtor.definingClass)
-        var reg = 1
-        params.forEachIndexed { i, type ->
-            when {
-                i == 0 -> {
+        emitTypedCtorArgs(params) { i, reg ->
+            when (i) {
+                0 -> {
                     // Serialization seen-bitmask: bits 0 (mediaId) and 1 (imageUrl) are supplied;
                     // all remaining optional fields fall back to their Kotlin defaults.
                     constInt(reg, 3)
-                    reg += 1
+                    1
                 }
-                i == 1 -> {
+                1 -> {
                     move(reg, mediaIdParam, STRING_DESCRIPTOR)
-                    reg += 1
+                    1
                 }
-                i == 2 -> {
+                2 -> {
                     move(reg, imageUrlParam, STRING_DESCRIPTOR)
-                    reg += 1
+                    1
                 }
-                type == "J" || type == "D" -> {
-                    constLong(reg, 0L)
-                    reg += 2
-                }
-                else -> {
-                    constInt(reg, 0)
-                    reg += 1
-                }
+                else -> null
             }
         }
         invokeDirect(imageMediaCtor, *IntArray(totalCtorWords) { it })
@@ -790,35 +784,50 @@ private fun resolveContextualPostSerializer(contextualPostDescriptor: String): F
     )
 }
 
+private fun Block.emitKotlinxJsonCall(
+    kotlinxJson: ResolvedKotlinxJson,
+    serializerField: FieldReference,
+    firstIsValue: Boolean,
+    method: MethodReference,
+    resultType: String,
+    loadValue: Block.(Int) -> Unit,
+) {
+    sget(0, kotlinxJson.defaultField)
+    if (firstIsValue) {
+        loadValue(1)
+        sget(2, serializerField)
+    } else {
+        sget(1, serializerField)
+        loadValue(2)
+    }
+    invokeVirtual(method, 0, 1, 2)
+    moveResult(0, resultType)
+}
+
 private fun patchSerializePostBridge(
     bridgeClass: MutableClass,
     kotlinxJson: ResolvedKotlinxJson,
     contextualPostDescriptor: String,
     contextualPostSerializerField: FieldReference,
 ) {
-    val encodeParams = kotlinxJson.encodeToString.parameterTypes.map(CharSequence::toString)
-    val valueFirst = encodeParams[0] == OBJECT_DESCRIPTOR
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    val valueFirst = kotlinxJson.encodeToString.paramDescriptors()[0] == OBJECT_DESCRIPTOR
+    bridgeClass.patchBookmarkBridge(
         name = "serializePost",
         parameters = listOf(OBJECT_DESCRIPTOR),
         returnType = STRING_DESCRIPTOR,
         minLocals = 3,
-    )
-    val postParam = bridge.p0Register
-    bridge.insertHook(0, relocateBranchTargets = false) {
-        sget(0, kotlinxJson.defaultField)
-        if (valueFirst) {
-            move(1, postParam, OBJECT_DESCRIPTOR)
-            checkCast(1, contextualPostDescriptor)
-            sget(2, contextualPostSerializerField)
-        } else {
-            sget(1, contextualPostSerializerField)
-            move(2, postParam, OBJECT_DESCRIPTOR)
-            checkCast(2, contextualPostDescriptor)
+    ) { bridge ->
+        val postParam = bridge.p0Register
+        emitKotlinxJsonCall(
+            kotlinxJson,
+            contextualPostSerializerField,
+            valueFirst,
+            kotlinxJson.encodeToString,
+            STRING_DESCRIPTOR,
+        ) { reg ->
+            move(reg, postParam, OBJECT_DESCRIPTOR)
+            checkCast(reg, contextualPostDescriptor)
         }
-        invokeVirtual(kotlinxJson.encodeToString, 0, 1, 2)
-        moveResult(0, STRING_DESCRIPTOR)
         returnObject(0)
     }
 }
@@ -829,27 +838,23 @@ private fun patchDeserializePostBridge(
     contextualPostDescriptor: String,
     contextualPostSerializerField: FieldReference,
 ) {
-    val decodeParams = kotlinxJson.decodeFromString.parameterTypes.map(CharSequence::toString)
-    val stringFirst = decodeParams[0] == STRING_DESCRIPTOR
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    val stringFirst = kotlinxJson.decodeFromString.paramDescriptors()[0] == STRING_DESCRIPTOR
+    bridgeClass.patchBookmarkBridge(
         name = "deserializePost",
         parameters = listOf(STRING_DESCRIPTOR),
         returnType = OBJECT_DESCRIPTOR,
         minLocals = 3,
-    )
-    val jsonParam = bridge.p0Register
-    bridge.insertHook(0, relocateBranchTargets = false) {
-        sget(0, kotlinxJson.defaultField)
-        if (stringFirst) {
-            move(1, jsonParam, STRING_DESCRIPTOR)
-            sget(2, contextualPostSerializerField)
-        } else {
-            sget(1, contextualPostSerializerField)
-            move(2, jsonParam, STRING_DESCRIPTOR)
+    ) { bridge ->
+        val jsonParam = bridge.p0Register
+        emitKotlinxJsonCall(
+            kotlinxJson,
+            contextualPostSerializerField,
+            stringFirst,
+            kotlinxJson.decodeFromString,
+            OBJECT_DESCRIPTOR,
+        ) { reg ->
+            move(reg, jsonParam, STRING_DESCRIPTOR)
         }
-        invokeVirtual(kotlinxJson.decodeFromString, 0, 1, 2)
-        moveResult(0, OBJECT_DESCRIPTOR)
         checkCast(0, contextualPostDescriptor)
         returnObject(0)
     }
@@ -914,55 +919,39 @@ private fun patchNavigateToMediaGalleryBridge(
     navArgsInterface: String,
     mediaGalleryArgsCtor: MethodReference,
 ) {
-    val params = mediaGalleryArgsCtor.parameterTypes.map(CharSequence::toString)
-    val totalCtorWords = 1 + params.sumOf { if (it == "J" || it == "D") 2 else 1 }
+    val params = mediaGalleryArgsCtor.paramDescriptors()
+    val totalCtorWords = params.ctorWordCount()
 
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "navigateToMediaGallery",
         parameters = listOf(OBJECT_DESCRIPTOR, LIST_DESCRIPTOR, "I"),
         returnType = "V",
         minLocals = maxOf(totalCtorWords, 4),
-    )
-    val navigatorParam = bridge.p0Register
-    val mediaListParam = bridge.p0Register + 1
-    val startIndexParam = bridge.p0Register + 2
-
-    bridge.insertHook(0, relocateBranchTargets = false) {
+    ) { bridge ->
+        val navigatorParam = bridge.p0Register
+        val mediaListParam = bridge.p0Register + 1
+        val startIndexParam = bridge.p0Register + 2
         newInstance(0, mediaGalleryArgsCtor.definingClass)
-        var reg = 1
-        params.forEachIndexed { i, type ->
-            when {
-                i == 0 -> {
+        emitTypedCtorArgs(params) { i, reg ->
+            when (i) {
+                0 -> {
                     // Serialization seen-bitmask: bits 0 (media) and 1 (startIndex) are supplied.
                     constInt(reg, 3)
-                    reg += 1
+                    1
                 }
-                i == 1 -> {
+                1 -> {
                     move(reg, mediaListParam, LIST_DESCRIPTOR)
-                    reg += 1
+                    1
                 }
-                i == 2 -> {
+                2 -> {
                     move(reg, startIndexParam, "I")
-                    reg += 1
+                    1
                 }
-                type == "J" || type == "D" -> {
-                    constLong(reg, 0L)
-                    reg += 2
-                }
-                else -> {
-                    constInt(reg, 0)
-                    reg += 1
-                }
+                else -> null
             }
         }
         invokeDirect(mediaGalleryArgsCtor, *IntArray(totalCtorWords) { it })
-        move(1, navigatorParam, OBJECT_DESCRIPTOR)
-        checkCast(1, navigatorInterface)
-        checkCast(0, navArgsInterface)
-        constInt(2, 0)
-        invokeStatic(safeNavigateTo, 1, 0, 2)
-        returnVoid()
+        emitSafeNavigateTo(navigatorParam, navigatorInterface, navArgsInterface, safeNavigateTo)
     }
 }
 
@@ -975,49 +964,36 @@ private fun patchNavigateToFullMediaGalleryBridge(
     referrerCtor: MethodReference,
     mediaGalleryArgsCtor: MethodReference,
 ) {
-    val referrerParams = referrerCtor.parameterTypes.map(CharSequence::toString)
-    val referrerTotalWords = 1 + referrerParams.sumOf { if (it == "J" || it == "D") 2 else 1 }
+    val referrerParams = referrerCtor.paramDescriptors()
+    val referrerTotalWords = referrerParams.ctorWordCount()
 
-    val argsParams = mediaGalleryArgsCtor.parameterTypes.map(CharSequence::toString)
+    val argsParams = mediaGalleryArgsCtor.paramDescriptors()
     if (argsParams.size < 4 || argsParams[3] != referrerCtor.definingClass) {
         throw PatchException(
             "NewX MediaGalleryArgs referrer parameter mismatch: expected ${referrerCtor.definingClass} at index 3 in $mediaGalleryArgsCtor",
         )
     }
-    val argsTotalWords = 1 + argsParams.sumOf { if (it == "J" || it == "D") 2 else 1 }
+    val argsTotalWords = argsParams.ctorWordCount()
 
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "navigateToFullMediaGallery",
         parameters = listOf(OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR, LIST_DESCRIPTOR, "I"),
         returnType = "V",
         minLocals = maxOf(referrerTotalWords, argsTotalWords, 5),
-    )
-    val navigatorParam = bridge.p0Register
-    val contextualPostParam = bridge.p0Register + 1
-    val mediaListParam = bridge.p0Register + 2
-    val startIndexParam = bridge.p0Register + 3
+    ) { bridge ->
+        val navigatorParam = bridge.p0Register
+        val contextualPostParam = bridge.p0Register + 1
+        val mediaListParam = bridge.p0Register + 2
+        val startIndexParam = bridge.p0Register + 3
 
-    bridge.insertHook(0, relocateBranchTargets = false) {
         // 1. Construct MediaGalleryArgs.Referrer(contextualPost, null, ...) in v0.
         newInstance(0, referrerCtor.definingClass)
-        var refReg = 1
-        referrerParams.forEachIndexed { i, type ->
-            when {
-                i == 0 -> {
-                    move(refReg, contextualPostParam, OBJECT_DESCRIPTOR)
-                    checkCast(refReg, contextualPostDescriptor)
-                    refReg += 1
-                }
-                type == "J" || type == "D" -> {
-                    constLong(refReg, 0L)
-                    refReg += 2
-                }
-                else -> {
-                    constInt(refReg, 0)
-                    refReg += 1
-                }
-            }
+        emitTypedCtorArgs(referrerParams) { i, reg ->
+            if (i == 0) {
+                move(reg, contextualPostParam, OBJECT_DESCRIPTOR)
+                checkCast(reg, contextualPostDescriptor)
+                1
+            } else null
         }
         invokeDirect(referrerCtor, *IntArray(referrerTotalWords) { it })
 
@@ -1025,43 +1001,28 @@ private fun patchNavigateToFullMediaGalleryBridge(
         //    with seen-bitmask 7 (media + startIndex + referrer).
         move(4, 0, referrerCtor.definingClass)
         newInstance(0, mediaGalleryArgsCtor.definingClass)
-        var argReg = 1
-        argsParams.forEachIndexed { i, type ->
-            when {
-                i == 0 -> {
-                    constInt(argReg, 7)
-                    argReg += 1
+        emitTypedCtorArgs(argsParams) { i, reg ->
+            when (i) {
+                0 -> {
+                    constInt(reg, 7)
+                    1
                 }
-                i == 1 -> {
-                    move(argReg, mediaListParam, LIST_DESCRIPTOR)
-                    argReg += 1
+                1 -> {
+                    move(reg, mediaListParam, LIST_DESCRIPTOR)
+                    1
                 }
-                i == 2 -> {
-                    move(argReg, startIndexParam, "I")
-                    argReg += 1
+                2 -> {
+                    move(reg, startIndexParam, "I")
+                    1
                 }
-                i == 3 -> {
-                    // Referrer is already staged in v4.
-                    argReg += 1
-                }
-                type == "J" || type == "D" -> {
-                    constLong(argReg, 0L)
-                    argReg += 2
-                }
-                else -> {
-                    constInt(argReg, 0)
-                    argReg += 1
-                }
+                // Referrer is already staged in v4.
+                3 -> 1
+                else -> null
             }
         }
         invokeDirect(mediaGalleryArgsCtor, *IntArray(argsTotalWords) { it })
 
-        move(1, navigatorParam, OBJECT_DESCRIPTOR)
-        checkCast(1, navigatorInterface)
-        checkCast(0, navArgsInterface)
-        constInt(2, 0)
-        invokeStatic(safeNavigateTo, 1, 0, 2)
-        returnVoid()
+        emitSafeNavigateTo(navigatorParam, navigatorInterface, navArgsInterface, safeNavigateTo)
     }
 }
 
@@ -1135,7 +1096,7 @@ private fun hookMediaGalleryCreated(factory: ResolvedMediaGalleryFactory) {
 }
 
 private fun resolveEssentyLifecycleSupport(componentContextDescriptor: String): ResolvedEssentyLifecycle {
-    val getLifecycleMethod = resolveInterfaceMethodAnyReturn(
+    val getLifecycleMethod = resolveInterfaceMethod(
         descriptor = componentContextDescriptor,
         name = "getLifecycle",
         parameterTypes = emptyList(),
@@ -1261,17 +1222,14 @@ private fun patchSubscribeComponentOnDestroyBridge(
 ) {
     val ctorParamCount = lifecycle.callbacksCtor.parameterTypes.size
     val totalCtorWords = 1 + ctorParamCount
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "subscribeComponentOnDestroy",
         parameters = listOf(OBJECT_DESCRIPTOR, FUNCTION0_DESCRIPTOR),
         returnType = "V",
         minLocals = maxOf(totalCtorWords, 3),
-    )
-    val componentContextParam = bridge.p0Register
-    val onDestroyParam = bridge.p0Register + 1
-
-    bridge.insertHook(0, relocateBranchTargets = false) {
+    ) { bridge ->
+        val componentContextParam = bridge.p0Register
+        val onDestroyParam = bridge.p0Register + 1
         newInstance(0, lifecycle.callbacksCtor.definingClass)
         for (i in 0 until ctorParamCount) {
             val reg = i + 1
@@ -1291,27 +1249,6 @@ private fun patchSubscribeComponentOnDestroyBridge(
         invokeInterface(lifecycle.subscribeMethod, 1, 0)
         returnVoid()
     }
-}
-
-private fun resolveInterfaceMethodAnyReturn(
-    descriptor: String,
-    name: String,
-    parameterTypes: List<String>,
-    visited: MutableSet<String> = mutableSetOf(),
-): MethodReference? {
-    if (!visited.add(descriptor)) return null
-    val classDef: ClassDef = classDefByOrNull(descriptor) ?: return null
-    val matches = classDef.methods.filter { method ->
-        method.name == name && method.parameterDescriptors() == parameterTypes
-    }
-    if (matches.isNotEmpty()) {
-        val resolved = requireExactlyOne("NewX interface method $descriptor->$name", matches)
-        return ImmutableMethodReference(descriptor, name, parameterTypes, resolved.returnType)
-    }
-    for (iface in classDef.interfaces) {
-        resolveInterfaceMethodAnyReturn(iface.toString(), name, parameterTypes, visited)?.let { return it }
-    }
-    return null
 }
 
 private fun resolveInlineActionEventHandler(longClickEventDescriptor: String): MutableMethod {
@@ -1387,17 +1324,14 @@ private fun patchHandleLongPressEntryBridge(
     addToBookmarksField: FieldReference,
     removeFromBookmarksField: FieldReference,
 ) {
-    val bridge = replaceBridgeMethod(
-        owner = bridgeClass,
+    bridgeClass.patchBookmarkBridge(
         name = "handleLongPressEntry",
         parameters = listOf(OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR),
         returnType = "Z",
         minLocals = 4,
-    )
-    val presenterParam = bridge.p0Register
-    val entryParam = bridge.p0Register + 1
-
-    bridge.insertHook(0, relocateBranchTargets = false) {
+    ) { bridge ->
+        val presenterParam = bridge.p0Register
+        val entryParam = bridge.p0Register + 1
         move(0, entryParam, OBJECT_DESCRIPTOR)
         ifEqz(0, Target.Local("piko_bm_not_handled"))
         checkCast(0, longClickEventDescriptor)
@@ -1617,217 +1551,197 @@ private fun patchPostSnapshotBridges(
         "NewX MinimalUser model for bookmark snapshot",
         MinimalUserFingerprint.scopedMatchAll(),
     )
-    val screenNameField = minimalUserMatch.originalMethod.fieldForToStringLabelOrHelper(", screenName=")
     val minimalUserClass = classDefByOrNull(minimalUserMatch.originalClassDef.type)
         ?: throw PatchException("NewX MinimalUser class not found: ${minimalUserMatch.originalClassDef.type}")
-    val screenNameImplGetter = requireExactlyOne(
-        "NewX MinimalUser screenName getter in ${minimalUserClass.type}",
-        minimalUserClass.methods.filter { method -> method.isDirectObjectGetter(screenNameField) },
+    val authorScreenNameGetter = resolveAuthorStringGetter(
+        minimalUserClass = minimalUserClass,
+        minimalUserToString = minimalUserMatch.originalMethod,
+        authorDescriptor = authorField.type,
+        fieldLabel = "screenName",
     )
-    val authorScreenNameGetter = resolveInterfaceMethod(
-        descriptor = authorField.type,
-        name = screenNameImplGetter.name,
-        parameterTypes = emptyList(),
-        returnType = STRING_DESCRIPTOR,
-    ) ?: throw PatchException(
-        "NewX author interface ${authorField.type} does not expose ${screenNameImplGetter.name}()String",
-    )
-
-    val profileImageUrlField = minimalUserMatch.originalMethod.fieldForToStringLabelOrHelper(", profileImageUrl=")
-    val profileImageUrlImplGetter = requireExactlyOne(
-        "NewX MinimalUser profileImageUrl getter in ${minimalUserClass.type}",
-        minimalUserClass.methods.filter { method -> method.isDirectObjectGetter(profileImageUrlField) },
-    )
-    val authorAvatarUrlGetter = resolveInterfaceMethod(
-        descriptor = authorField.type,
-        name = profileImageUrlImplGetter.name,
-        parameterTypes = emptyList(),
-        returnType = STRING_DESCRIPTOR,
-    ) ?: throw PatchException(
-        "NewX author interface ${authorField.type} does not expose ${profileImageUrlImplGetter.name}()String",
+    val authorAvatarUrlGetter = resolveAuthorStringGetter(
+        minimalUserClass = minimalUserClass,
+        minimalUserToString = minimalUserMatch.originalMethod,
+        authorDescriptor = authorField.type,
+        fieldLabel = "profileImageUrl",
     )
 
     // 1. extractPostId(Object post): long
-    replaceBridgeMethod(bridgeClass, "extractPostId", listOf(OBJECT_DESCRIPTOR), "J", minLocals = 3).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "id")
-            ifEqz(0, Target.Local("piko_bm_id_zero"))
-            iget(0, 0, idField)
-            ifEqz(0, Target.Local("piko_bm_id_zero"))
-            iget(0, 0, idLongField)
-            returnWide(0)
-            label("piko_bm_id_zero")
-            constLong(0, 0L)
-            returnWide(0)
-        }
-    }
+    patchEffectiveLongFieldBridge(
+        bridgeClass = bridgeClass,
+        name = "extractPostId",
+        postModels = postModels,
+        tag = "id",
+        nullLabel = "piko_bm_id_zero",
+        wrapperField = idField,
+        longField = idLongField,
+    )
 
     // 2. extractPostText(Object post): String (prefers NotePost full text when present)
-    replaceBridgeMethod(bridgeClass, "extractPostText", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 3).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "text")
-            ifEqz(0, Target.Local("piko_bm_text_null"))
-            iget(1, 0, notePostField)
-            ifEqz(1, Target.Local("piko_bm_plain_text"))
-            iget(1, 1, noteResultField)
-            instanceOf(2, 1, noteContentDescriptor)
-            ifEqz(2, Target.Local("piko_bm_plain_text"))
-            checkCast(1, noteContentDescriptor)
-            iget(1, 1, noteContentTextField)
-            ifEqz(1, Target.Local("piko_bm_plain_text"))
-            returnObject(1)
-            label("piko_bm_plain_text")
-            iget(0, 0, textField)
-            returnObject(0)
-            label("piko_bm_text_null")
-            constInt(0, 0)
-            returnObject(0)
-        }
+    bridgeClass.patchBookmarkBridge("extractPostText", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 3) { bridge ->
+        emitEffectiveCanonicalPost(0, 1, bridge.p0Register, postModels, "text")
+        ifEqz(0, Target.Local("piko_bm_text_null"))
+        iget(1, 0, notePostField)
+        ifEqz(1, Target.Local("piko_bm_plain_text"))
+        iget(1, 1, noteResultField)
+        instanceOf(2, 1, noteContentDescriptor)
+        ifEqz(2, Target.Local("piko_bm_plain_text"))
+        checkCast(1, noteContentDescriptor)
+        iget(1, 1, noteContentTextField)
+        ifEqz(1, Target.Local("piko_bm_plain_text"))
+        returnObject(1)
+        label("piko_bm_plain_text")
+        iget(0, 0, textField)
+        returnObject(0)
+        label("piko_bm_text_null")
+        constInt(0, 0)
+        returnObject(0)
     }
 
     // 3. extractAuthorName(Object post): String
-    replaceBridgeMethod(bridgeClass, "extractAuthorName", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 2).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "author_name")
-            ifEqz(0, Target.Local("piko_bm_aname_null"))
-            iget(0, 0, authorField)
-            ifEqz(0, Target.Local("piko_bm_aname_null"))
-            invokeInterface(authorNameGetter, 0)
-            moveResult(0, STRING_DESCRIPTOR)
-            returnObject(0)
-            label("piko_bm_aname_null")
-            constInt(0, 0)
-            returnObject(0)
-        }
-    }
+    patchAuthorStringBridge(bridgeClass, "extractAuthorName", postModels, "author_name", "piko_bm_aname_null", authorField, authorNameGetter)
 
     // 4. extractAuthorUsername(Object post): String
-    replaceBridgeMethod(bridgeClass, "extractAuthorUsername", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 2).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "author_user")
-            ifEqz(0, Target.Local("piko_bm_auser_null"))
-            iget(0, 0, authorField)
-            ifEqz(0, Target.Local("piko_bm_auser_null"))
-            invokeInterface(authorScreenNameGetter, 0)
-            moveResult(0, STRING_DESCRIPTOR)
-            returnObject(0)
-            label("piko_bm_auser_null")
-            constInt(0, 0)
-            returnObject(0)
-        }
-    }
+    patchAuthorStringBridge(bridgeClass, "extractAuthorUsername", postModels, "author_user", "piko_bm_auser_null", authorField, authorScreenNameGetter)
 
     // 4b. extractAuthorAvatarUrl(Object post): String
-    replaceBridgeMethod(bridgeClass, "extractAuthorAvatarUrl", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 2).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "author_avatar")
-            ifEqz(0, Target.Local("piko_bm_aavatar_null"))
-            iget(0, 0, authorField)
-            ifEqz(0, Target.Local("piko_bm_aavatar_null"))
-            invokeInterface(authorAvatarUrlGetter, 0)
-            moveResult(0, STRING_DESCRIPTOR)
-            returnObject(0)
-            label("piko_bm_aavatar_null")
-            constInt(0, 0)
-            returnObject(0)
-        }
-    }
+    patchAuthorStringBridge(bridgeClass, "extractAuthorAvatarUrl", postModels, "author_avatar", "piko_bm_aavatar_null", authorField, authorAvatarUrlGetter)
 
     // 5. extractPostedAtSeconds(Object post): long
-    replaceBridgeMethod(bridgeClass, "extractPostedAtSeconds", listOf(OBJECT_DESCRIPTOR), "J", minLocals = 3).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "ts")
-            ifEqz(0, Target.Local("piko_bm_ts_zero"))
-            iget(0, 0, timestampField)
-            ifEqz(0, Target.Local("piko_bm_ts_zero"))
-            iget(0, 0, instantSecondsField)
-            returnWide(0)
-            label("piko_bm_ts_zero")
-            constLong(0, 0L)
-            returnWide(0)
-        }
-    }
+    patchEffectiveLongFieldBridge(
+        bridgeClass = bridgeClass,
+        name = "extractPostedAtSeconds",
+        postModels = postModels,
+        tag = "ts",
+        nullLabel = "piko_bm_ts_zero",
+        wrapperField = timestampField,
+        longField = instantSecondsField,
+    )
 
     // 6. extractPostMedia(Object post): Iterable
-    replaceBridgeMethod(bridgeClass, "extractPostMedia", listOf(OBJECT_DESCRIPTOR), ITERABLE_DESCRIPTOR, minLocals = 2).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            emitEffectiveCanonicalPost(0, 1, paramReg, postModels, "media")
-            ifEqz(0, Target.Local("piko_bm_media_null"))
-            iget(0, 0, canonicalPostMediaField)
-            checkCast(0, ITERABLE_DESCRIPTOR)
-            returnObject(0)
-            label("piko_bm_media_null")
-            constInt(0, 0)
-            returnObject(0)
-        }
+    bridgeClass.patchBookmarkBridge("extractPostMedia", listOf(OBJECT_DESCRIPTOR), ITERABLE_DESCRIPTOR, minLocals = 2) { bridge ->
+        emitEffectiveCanonicalPost(0, 1, bridge.p0Register, postModels, "media")
+        ifEqz(0, Target.Local("piko_bm_media_null"))
+        iget(0, 0, canonicalPostMediaField)
+        checkCast(0, ITERABLE_DESCRIPTOR)
+        returnObject(0)
+        label("piko_bm_media_null")
+        constInt(0, 0)
+        returnObject(0)
     }
 
     // 7. extractMediaPreviewUrl(Object mediaItem): String (image, GIF preview, or video poster)
-    replaceBridgeMethod(bridgeClass, "extractMediaPreviewUrl", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 2).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            move(0, paramReg, OBJECT_DESCRIPTOR)
-            instanceOf(1, 0, imageMediaDescriptor)
-            ifEqz(1, Target.Local("piko_bm_check_gif"))
-            checkCast(0, imageMediaDescriptor)
-            iget(0, 0, imageUrlField)
-            returnObject(0)
+    bridgeClass.patchBookmarkBridge("extractMediaPreviewUrl", listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 2) { bridge ->
+        move(0, bridge.p0Register, OBJECT_DESCRIPTOR)
+        instanceOf(1, 0, imageMediaDescriptor)
+        ifEqz(1, Target.Local("piko_bm_check_gif"))
+        checkCast(0, imageMediaDescriptor)
+        iget(0, 0, imageUrlField)
+        returnObject(0)
 
-            label("piko_bm_check_gif")
-            instanceOf(1, 0, gifMediaDescriptor)
-            ifEqz(1, Target.Local("piko_bm_check_video"))
-            checkCast(0, gifMediaDescriptor)
-            iget(0, 0, gifPreviewUrlField)
-            returnObject(0)
+        label("piko_bm_check_gif")
+        instanceOf(1, 0, gifMediaDescriptor)
+        ifEqz(1, Target.Local("piko_bm_check_video"))
+        checkCast(0, gifMediaDescriptor)
+        iget(0, 0, gifPreviewUrlField)
+        returnObject(0)
 
-            label("piko_bm_check_video")
-            instanceOf(1, 0, videoMediaDescriptor)
-            ifEqz(1, Target.Local("piko_bm_photo_null"))
-            checkCast(0, videoMediaDescriptor)
-            iget(0, 0, videoPreviewImageField)
-            ifEqz(0, Target.Local("piko_bm_photo_null"))
-            iget(0, 0, imageUrlField)
-            returnObject(0)
+        label("piko_bm_check_video")
+        instanceOf(1, 0, videoMediaDescriptor)
+        ifEqz(1, Target.Local("piko_bm_photo_null"))
+        checkCast(0, videoMediaDescriptor)
+        iget(0, 0, videoPreviewImageField)
+        ifEqz(0, Target.Local("piko_bm_photo_null"))
+        iget(0, 0, imageUrlField)
+        returnObject(0)
 
-            label("piko_bm_photo_null")
-            constInt(0, 0)
-            returnObject(0)
-        }
+        label("piko_bm_photo_null")
+        constInt(0, 0)
+        returnObject(0)
     }
 
     // 8. extractMediaKind(Object mediaItem): int (0=photo, 1=video, 2=gif, -1=unknown)
-    replaceBridgeMethod(bridgeClass, "extractMediaKind", listOf(OBJECT_DESCRIPTOR), "I", minLocals = 2).apply {
-        val paramReg = p0Register
-        insertHook(0, relocateBranchTargets = false) {
-            move(0, paramReg, OBJECT_DESCRIPTOR)
-            instanceOf(1, 0, imageMediaDescriptor)
-            ifEqz(1, Target.Local("piko_bm_kind_video"))
-            constInt(0, 0)
+    bridgeClass.patchBookmarkBridge("extractMediaKind", listOf(OBJECT_DESCRIPTOR), "I", minLocals = 2) { bridge ->
+        move(0, bridge.p0Register, OBJECT_DESCRIPTOR)
+        for ((descriptor, kind, missLabel) in listOf(
+            Triple(imageMediaDescriptor, 0, "piko_bm_kind_video"),
+            Triple(videoMediaDescriptor, 1, "piko_bm_kind_gif"),
+            Triple(gifMediaDescriptor, 2, "piko_bm_kind_unknown"),
+        )) {
+            instanceOf(1, 0, descriptor)
+            ifEqz(1, Target.Local(missLabel))
+            constInt(0, kind)
             returnValue(0)
-
-            label("piko_bm_kind_video")
-            instanceOf(1, 0, videoMediaDescriptor)
-            ifEqz(1, Target.Local("piko_bm_kind_gif"))
-            constInt(0, 1)
-            returnValue(0)
-
-            label("piko_bm_kind_gif")
-            instanceOf(1, 0, gifMediaDescriptor)
-            ifEqz(1, Target.Local("piko_bm_kind_unknown"))
-            constInt(0, 2)
-            returnValue(0)
-
-            label("piko_bm_kind_unknown")
-            constInt(0, -1)
-            returnValue(0)
+            label(missLabel)
         }
+        constInt(0, -1)
+        returnValue(0)
+    }
+}
+
+private fun resolveAuthorStringGetter(
+    minimalUserClass: ClassDef,
+    minimalUserToString: Method,
+    authorDescriptor: String,
+    fieldLabel: String,
+): MethodReference {
+    val field = minimalUserToString.fieldForToStringLabelOrHelper(", $fieldLabel=")
+    val implGetter = requireExactlyOne(
+        "NewX MinimalUser $fieldLabel getter in ${minimalUserClass.type}",
+        minimalUserClass.methods.filter { method -> method.isDirectObjectGetter(field) },
+    )
+    return resolveInterfaceMethod(
+        descriptor = authorDescriptor,
+        name = implGetter.name,
+        parameterTypes = emptyList(),
+        returnType = STRING_DESCRIPTOR,
+    ) ?: throw PatchException(
+        "NewX author interface $authorDescriptor does not expose ${implGetter.name}()String",
+    )
+}
+
+private fun patchEffectiveLongFieldBridge(
+    bridgeClass: MutableClass,
+    name: String,
+    postModels: ResolvedNewXPostModels,
+    tag: String,
+    nullLabel: String,
+    wrapperField: FieldReference,
+    longField: FieldReference,
+) {
+    bridgeClass.patchBookmarkBridge(name, listOf(OBJECT_DESCRIPTOR), "J", minLocals = 3) { bridge ->
+        emitEffectiveCanonicalPost(0, 1, bridge.p0Register, postModels, tag)
+        ifEqz(0, Target.Local(nullLabel))
+        iget(0, 0, wrapperField)
+        ifEqz(0, Target.Local(nullLabel))
+        iget(0, 0, longField)
+        returnWide(0)
+        label(nullLabel)
+        constLong(0, 0L)
+        returnWide(0)
+    }
+}
+
+private fun patchAuthorStringBridge(
+    bridgeClass: MutableClass,
+    name: String,
+    postModels: ResolvedNewXPostModels,
+    tag: String,
+    nullLabel: String,
+    authorField: FieldReference,
+    authorGetter: MethodReference,
+) {
+    bridgeClass.patchBookmarkBridge(name, listOf(OBJECT_DESCRIPTOR), STRING_DESCRIPTOR, minLocals = 2) { bridge ->
+        emitEffectiveCanonicalPost(0, 1, bridge.p0Register, postModels, tag)
+        ifEqz(0, Target.Local(nullLabel))
+        iget(0, 0, authorField)
+        ifEqz(0, Target.Local(nullLabel))
+        invokeInterface(authorGetter, 0)
+        moveResult(0, STRING_DESCRIPTOR)
+        returnObject(0)
+        label(nullLabel)
+        constInt(0, 0)
+        returnObject(0)
     }
 }
 
@@ -1923,31 +1837,24 @@ private fun registerBookmarkFoldersDrawerRow() {
     }
 }
 
-private fun replaceBridgeMethod(
-    owner: MutableClass,
+private fun MutableClass.patchBookmarkBridge(
     name: String,
     parameters: List<String>,
     returnType: String,
     minLocals: Int,
-): MutableMethod {
-    val original = requireExactlyOne(
-        "NewX bookmark bridge ${owner.type}->$name(${parameters.joinToString("")})$returnType",
-        owner.methods.filter { method ->
-            method.name == name &&
-                method.parameterDescriptors() == parameters &&
-                method.returnType == returnType
-        },
-    )
+    block: Block.(MutableMethod) -> Unit,
+) {
+    val original = requireBridge(name, parameters.joinToString(""), returnType)
     val originalImpl = original.implementation
         ?: throw PatchException("NewX bookmark bridge $original has no implementation")
     val existingLocals = originalImpl.registerCount - original.numberOfParameterRegisters
     val extra = (minLocals - existingLocals).coerceAtLeast(0)
     val target =
         if (extra > 0) {
-            val cloned = original.cloneMutable(additionalRegisters = extra)
-            owner.methods.remove(original)
-            owner.methods.add(cloned)
-            cloned
+            original.cloneMutable(additionalRegisters = extra).also { cloned ->
+                methods.remove(original)
+                methods.add(cloned)
+            }
         } else {
             original
         }
@@ -1956,7 +1863,7 @@ private fun replaceBridgeMethod(
     while (impl.instructions.isNotEmpty()) {
         impl.removeInstruction(impl.instructions.lastIndex)
     }
-    return target
+    target.patchBridge { block(target) }
 }
 
 private fun Method.isDirectObjectGetter(field: FieldReference): Boolean {
@@ -2016,7 +1923,7 @@ private fun resolveInterfaceMethod(
     descriptor: String,
     name: String,
     parameterTypes: List<String>,
-    returnType: String,
+    returnType: String? = null,
     visited: MutableSet<String> = mutableSetOf(),
 ): MethodReference? {
     if (!visited.add(descriptor)) return null
@@ -2024,11 +1931,11 @@ private fun resolveInterfaceMethod(
     val matches = classDef.methods.filter { method ->
         method.name == name &&
             method.parameterDescriptors() == parameterTypes &&
-            method.returnType == returnType
+            (returnType == null || method.returnType == returnType)
     }
     if (matches.isNotEmpty()) {
-        requireExactlyOne("NewX interface method $descriptor->$name", matches)
-        return ImmutableMethodReference(descriptor, name, parameterTypes, returnType)
+        val resolved = requireExactlyOne("NewX interface method $descriptor->$name", matches)
+        return ImmutableMethodReference(descriptor, name, parameterTypes, returnType ?: resolved.returnType)
     }
     for (iface in classDef.interfaces) {
         resolveInterfaceMethod(iface.toString(), name, parameterTypes, returnType, visited)?.let { return it }

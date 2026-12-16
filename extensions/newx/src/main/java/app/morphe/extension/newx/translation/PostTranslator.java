@@ -66,8 +66,8 @@ public final class PostTranslator {
     public static final String NOTIFICATIONS_AUTO_SETTING = "newx.translation.notifications_auto";
 
     static final long RETRY_TTL_MS = 30_000L;
-    static final long RATE_LIMIT_COOLDOWN_MS = 60_000L;
-    static final long TRANSIENT_ERROR_COOLDOWN_MS = 15_000L;
+    static final long RATE_LIMIT_COOLDOWN_MS = 30_000L;
+    static final long TRANSIENT_ERROR_COOLDOWN_MS = 10_000L;
 
     private static final String OPTION_NAME = NewXPostOptionActions.TRANSLATE_ACTION;
     private static final String URT_POST_CLASS = "com.x.models.timelines.items.UrtTimelinePost";
@@ -82,8 +82,8 @@ public final class PostTranslator {
     private static final int PREFETCH_QUEUE_CAPACITY = 64;
     private static final int PREFETCH_MAX_POSTS = 48;
     private static final int PREFETCH_PRIORITY_BATCH_SIZE = 5;
-    private static final int PREFETCH_BATCH_SIZE = 8;
-    private static final int ON_SCREEN_BATCH_SIZE = 8;
+    private static final int PREFETCH_BATCH_SIZE = 12;
+    private static final int ON_SCREEN_BATCH_SIZE = 12;
 
     private static final Object DISK_CACHE_INIT_LOCK = new Object();
     private static volatile boolean diskCacheInitialized;
@@ -143,9 +143,7 @@ public final class PostTranslator {
             new BoundedLifoBlockingQueue(TIMELINE_QUEUE_CAPACITY),
             new TranslationThreadFactory("Piko-Translate-Timeline-"),
             (runnable, executor) -> {
-                if (runnable instanceof TimelineTask task) {
-                    task.onDropped();
-                }
+                if (runnable instanceof InFlightTask task) task.onDropped();
             }
     );
 
@@ -160,13 +158,11 @@ public final class PostTranslator {
             (runnable, executor) -> {
                 if (!executor.isShutdown()) {
                     Runnable dropped = executor.getQueue().poll();
-                    if (dropped instanceof PrefetchTask task) {
+                    if (dropped instanceof InFlightTask task) task.onDropped();
+                    if (!executor.getQueue().offer(runnable) && runnable instanceof InFlightTask task) {
                         task.onDropped();
                     }
-                    if (!executor.getQueue().offer(runnable) && runnable instanceof PrefetchTask task) {
-                        task.onDropped();
-                    }
-                } else if (runnable instanceof PrefetchTask task) {
+                } else if (runnable instanceof InFlightTask task) {
                     task.onDropped();
                 }
             }
@@ -263,49 +259,43 @@ public final class PostTranslator {
         return isProviderInCooldownById(providerId);
     }
 
-    static void postWriteComposeState(Object holder, @Nullable Object value) {
-        if (holder == null) return;
+    private static boolean postToMainLooper(Runnable action) {
         try {
             Looper looper = Looper.getMainLooper();
-            if (looper != null && mainHandler().post(() -> {
-                try {
-                    writeComposeStateValue(holder, value);
-                } catch (RuntimeException ignored) {
-                }
-            })) {
-                return;
-            }
+            return looper != null && mainHandler().post(action);
         } catch (RuntimeException | LinkageError ignored) {
             // Pure-JVM unit tests have no Android Looper; live holders only exist on device.
+            return false;
         }
-        if (composeBridgeForTest != null) {
-            writeComposeStateValue(holder, value);
+    }
+
+    private static void runOnMainOrTestBridge(Runnable action) {
+        if (!postToMainLooper(action) && composeBridgeForTest != null) {
+            action.run();
         }
+    }
+
+    static void postWriteComposeState(Object holder, @Nullable Object value) {
+        if (holder == null) return;
+        runOnMainOrTestBridge(() -> {
+            try {
+                writeComposeStateValue(holder, value);
+            } catch (RuntimeException ignored) {
+            }
+        });
     }
 
     private static void postWriteComposeStateIfPending(Object holder, @Nullable Object value) {
         if (holder == null) return;
-        try {
-            Looper looper = Looper.getMainLooper();
-            if (looper != null && mainHandler().post(() -> {
-                try {
-                    Object current = readComposeStateValue(holder);
-                    if (current == null || current instanceof FailedEntry) {
-                        writeComposeStateValue(holder, value);
-                    }
-                } catch (RuntimeException ignored) {
+        runOnMainOrTestBridge(() -> {
+            try {
+                Object current = readComposeStateValue(holder);
+                if (current == null || current instanceof FailedEntry) {
+                    writeComposeStateValue(holder, value);
                 }
-            })) {
-                return;
+            } catch (RuntimeException ignored) {
             }
-        } catch (RuntimeException | LinkageError ignored) {
-        }
-        if (composeBridgeForTest != null) {
-            Object current = readComposeStateValue(holder);
-            if (current == null || current instanceof FailedEntry) {
-                writeComposeStateValue(holder, value);
-            }
-        }
+        });
     }
 
     private static void subscribeTimelineEpoch() {
@@ -324,29 +314,14 @@ public final class PostTranslator {
 
     static void postResetComposeStates(List<Object> holders) {
         if (holders == null || holders.isEmpty()) return;
-        try {
-            Looper looper = Looper.getMainLooper();
-            if (looper != null && mainHandler().post(() -> {
-                for (Object holder : holders) {
-                    try {
-                        writeComposeStateValue(holder, null);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-            })) {
-                return;
-            }
-        } catch (RuntimeException | LinkageError ignored) {
-            // Pure-JVM unit tests have no Android Looper; live holders only exist on device.
-        }
-        if (composeBridgeForTest != null) {
+        runOnMainOrTestBridge(() -> {
             for (Object holder : holders) {
                 try {
                     writeComposeStateValue(holder, null);
                 } catch (RuntimeException ignored) {
                 }
             }
-        }
+        });
     }
 
     static Object createComposeStateValue(@Nullable Object initialValue) {
@@ -391,19 +366,13 @@ public final class PostTranslator {
             Context context = presenterData.getContext();
             Object post = presenterData.getValue();
             if (context == null || post == null) {
-                Utils.showToastShort(strOrFallback(
-                        "piko_newx_translation_error_no_post",
-                        "Could not find the selected post"
-                ));
+                toastFallback("piko_newx_translation_error_no_post", "Could not find the selected post");
                 return true;
             }
 
             Activity activity = NewXUtils.findUsableActivity(context);
             if (activity == null) {
-                Utils.showToastShort(strOrFallback(
-                        "piko_newx_translation_error_no_screen",
-                        "Could not find the active screen"
-                ));
+                toastFallback("piko_newx_translation_error_no_screen", "Could not find the active screen");
                 return true;
             }
 
@@ -417,10 +386,7 @@ public final class PostTranslator {
                     ? Collections.emptyList()
                     : safeSnapshotPollChoices(readModelPollChoicesOrNull(canonicalPost));
             if ((text == null || text.trim().isEmpty()) && pollChoices.isEmpty()) {
-                Utils.showToastShort(strOrFallback(
-                        "piko_newx_translation_error_no_text",
-                        "This post has no text to translate"
-                ));
+                toastFallback("piko_newx_translation_error_no_text", "This post has no text to translate");
                 return true;
             }
             Object idObject = canonicalPost != null ? readModelIdOrNull(canonicalPost) : null;
@@ -435,10 +401,7 @@ public final class PostTranslator {
             return true;
         } catch (IllegalAccessException | RuntimeException exception) {
             NewXLogger.printException(() -> "Failed to open NewX translation", exception);
-            Utils.showToastShort(strOrFallback(
-                    "piko_newx_translation_error_generic",
-                    "Could not translate this post"
-            ));
+            toastFallback("piko_newx_translation_error_generic", "Could not translate this post");
             return true;
         }
     }
@@ -478,21 +441,8 @@ public final class PostTranslator {
                     target
             );
             if (cached != null) {
-                String displayText = formatBilingual(cached.translatedText, postText, bilingualEnabled());
-                Object entityList = buildEntityListBridge(displayText, postModel);
-                String localizedSource = localizeSourceLanguage(
-                        source == null ? cached.detectedSource : source,
-                        target,
-                        cached.providerName
-                );
                 clearGeneration(presenter, generation);
-                publishCompletedBridge(
-                        callback,
-                        displayText,
-                        entityList,
-                        cached.translatedPolls,
-                        localizedSource
-                );
+                deliverTranslationCompleted(callback, postModel, postText, cached, source, target);
                 return true;
             }
 
@@ -718,41 +668,26 @@ public final class PostTranslator {
             } else if (current != null) {
                 return current;
             }
-            Object cachedAvailable = buildCachedTimelineAvailable(
-                    provider,
-                    post,
-                    postText,
-                    pollChoices,
-                    sourceHint,
-                    target,
-                    bilingual
-            );
-            if (cachedAvailable != null) {
-                postWriteComposeState(stateHolder, cachedAvailable);
-                return cachedAvailable;
-            }
-            readComposeStateValue(stateHolder);
-        } else {
-            Object cachedAvailable = buildCachedTimelineAvailable(
-                    provider,
-                    post,
-                    postText,
-                    pollChoices,
-                    sourceHint,
-                    target,
-                    bilingual
-            );
-            if (cachedAvailable != null) {
+        }
+        Object cachedAvailable = buildCachedTimelineAvailable(
+                provider, post, postText, pollChoices, sourceHint, target, bilingual
+        );
+        if (cachedAvailable != null) {
+            if (stateHolder == null) {
                 stateHolder = getOrCreateTimelineState(stateKey, cachedAvailable);
                 Object existingValue = readComposeStateValue(stateHolder);
                 if (existingValue == null || existingValue instanceof FailedEntry) {
                     postWriteComposeState(stateHolder, cachedAvailable);
                 }
-                return cachedAvailable;
+            } else {
+                postWriteComposeState(stateHolder, cachedAvailable);
             }
-            stateHolder = getOrCreateTimelineState(stateKey, null);
-            readComposeStateValue(stateHolder);
+            return cachedAvailable;
         }
+        if (stateHolder == null) {
+            stateHolder = getOrCreateTimelineState(stateKey, null);
+        }
+        readComposeStateValue(stateHolder);
 
         if (TIMELINE_IN_FLIGHT.add(stateKey)) {
             if (provider.supportsNativeBatch() && pollChoices.isEmpty()) {
@@ -768,17 +703,15 @@ public final class PostTranslator {
                 ));
             } else {
                 final Object targetHolder = stateHolder;
-                TIMELINE_EXECUTOR.execute(new TimelineTask(stateKey, () -> runTimelineTranslation(
-                        stateKey,
-                        targetHolder,
-                        provider,
-                        post,
-                        postText,
-                        pollChoices,
-                        sourceHint,
-                        target,
-                        bilingual
-                )));
+                submitInFlightTask(
+                        TIMELINE_EXECUTOR,
+                        TIMELINE_IN_FLIGHT,
+                        Collections.singletonList(stateKey),
+                        () -> runTimelineTranslation(
+                                stateKey, targetHolder, provider, post, postText,
+                                pollChoices, sourceHint, target, bilingual
+                        )
+                );
             }
         }
         return null;
@@ -1020,19 +953,58 @@ public final class PostTranslator {
             }
         }
         if (reserved.isEmpty()) return;
-
-        PrefetchTask task = new PrefetchTask(reservedKeys, () -> runPrefetchTextBatch(
+        submitInFlightTask(executor, PREFETCH_IN_FLIGHT, reservedKeys, () -> runPrefetchTextBatch(
                 reserved,
                 reservedKeys,
                 provider,
                 targetLanguage,
                 startEpoch
         ));
+    }
+
+    private static void submitInFlightTask(
+            Executor executor,
+            Set<String> inFlightSet,
+            List<String> keys,
+            Runnable work
+    ) {
+        InFlightTask task = new InFlightTask(inFlightSet, keys, work);
         try {
             executor.execute(task);
         } catch (RuntimeException ignored) {
             task.onDropped();
         }
+    }
+
+    private static int internUniqueText(
+            String text,
+            List<String> uniqueTexts,
+            Map<String, Integer> textToIndex
+    ) {
+        Integer idx = textToIndex.get(text);
+        if (idx != null) return idx;
+        int newIdx = uniqueTexts.size();
+        uniqueTexts.add(text);
+        textToIndex.put(text, newIdx);
+        return newIdx;
+    }
+
+    private static ProviderBatchResult translateMissesWithFallback(
+            TranslationProvider primaryProvider,
+            List<String> missTexts,
+            @Nullable String sourceHint,
+            String targetLanguage
+    ) throws IOException {
+        if (missTexts.size() == 1) {
+            ProviderTextResult single = translateTextCachedWithFallback(
+                    primaryProvider,
+                    missTexts.get(0),
+                    sourceHint,
+                    targetLanguage
+            );
+            return new ProviderBatchResult(Collections.singletonList(single.result), single.provider);
+        }
+        return translateBatchWithFallback(primaryProvider, missTexts, sourceHint, targetLanguage);
     }
 
     private static void runPrefetchTextBatch(
@@ -1077,38 +1049,19 @@ public final class PostTranslator {
                     );
                     continue;
                 }
-                Integer idx = missTextToIndex.get(candidate.text);
-                if (idx == null) {
-                    idx = uniqueMissTexts.size();
-                    uniqueMissTexts.add(candidate.text);
-                    missTextToIndex.put(candidate.text, idx);
-                }
-                candidateMissIdx[i] = idx;
+                candidateMissIdx[i] = internUniqueText(candidate.text, uniqueMissTexts, missTextToIndex);
             }
 
             if (uniqueMissTexts.isEmpty()) return;
 
-            TranslationProvider producingProvider;
-            List<TranslationResult> results;
-            if (uniqueMissTexts.size() == 1) {
-                ProviderTextResult single = translateTextCachedWithFallback(
-                        provider,
-                        uniqueMissTexts.get(0),
-                        batchSourceHint,
-                        targetLanguage
-                );
-                producingProvider = single.provider;
-                results = Collections.singletonList(single.result);
-            } else {
-                ProviderBatchResult batchResult = translateBatchWithFallback(
-                        provider,
-                        uniqueMissTexts,
-                        batchSourceHint,
-                        targetLanguage
-                );
-                producingProvider = batchResult.provider;
-                results = batchResult.results;
-            }
+            ProviderBatchResult batchResult = translateMissesWithFallback(
+                    provider,
+                    uniqueMissTexts,
+                    batchSourceHint,
+                    targetLanguage
+            );
+            TranslationProvider producingProvider = batchResult.provider;
+            List<TranslationResult> results = batchResult.results;
 
             if (results == null || results.size() < uniqueMissTexts.size()) return;
 
@@ -1168,8 +1121,7 @@ public final class PostTranslator {
             PrefetchCandidate candidate
     ) {
         if (!PREFETCH_IN_FLIGHT.add(candidate.stateKey)) return;
-        List<String> keys = Collections.singletonList(candidate.stateKey);
-        PrefetchTask task = new PrefetchTask(keys, () -> {
+        submitInFlightTask(executor, PREFETCH_IN_FLIGHT, Collections.singletonList(candidate.stateKey), () -> {
             try {
                 PostTranslationOutput output = translatePostAndPolls(
                         provider,
@@ -1194,11 +1146,6 @@ public final class PostTranslator {
                 PREFETCH_IN_FLIGHT.remove(candidate.stateKey);
             }
         });
-        try {
-            executor.execute(task);
-        } catch (RuntimeException ignored) {
-            task.onDropped();
-        }
     }
 
     private static void submitPrefetchQuotedBatch(
@@ -1220,7 +1167,7 @@ public final class PostTranslator {
         }
         if (reservedTexts.isEmpty()) return;
 
-        PrefetchTask task = new PrefetchTask(reservedKeys, () -> {
+        submitInFlightTask(executor, PREFETCH_IN_FLIGHT, reservedKeys, () -> {
             try {
                 List<String> missTexts = new ArrayList<>(reservedTexts.size());
                 for (String visible : reservedTexts) {
@@ -1230,27 +1177,14 @@ public final class PostTranslator {
                 }
                 if (missTexts.isEmpty()) return;
 
-                TranslationProvider producingProvider;
-                List<TranslationResult> results;
-                if (missTexts.size() == 1) {
-                    ProviderTextResult single = translateTextCachedWithFallback(
-                            provider,
-                            missTexts.get(0),
-                            null,
-                            targetLanguage
-                    );
-                    producingProvider = single.provider;
-                    results = Collections.singletonList(single.result);
-                } else {
-                    ProviderBatchResult batchResult = translateBatchWithFallback(
-                            provider,
-                            missTexts,
-                            null,
-                            targetLanguage
-                    );
-                    producingProvider = batchResult.provider;
-                    results = batchResult.results;
-                }
+                ProviderBatchResult batchResult = translateMissesWithFallback(
+                        provider,
+                        missTexts,
+                        null,
+                        targetLanguage
+                );
+                TranslationProvider producingProvider = batchResult.provider;
+                List<TranslationResult> results = batchResult.results;
                 if (results == null || results.size() < missTexts.size()) return;
 
                 for (int i = 0; i < missTexts.size(); i++) {
@@ -1277,11 +1211,6 @@ public final class PostTranslator {
                 PREFETCH_IN_FLIGHT.removeAll(reservedKeys);
             }
         });
-        try {
-            executor.execute(task);
-        } catch (RuntimeException ignored) {
-            task.onDropped();
-        }
     }
 
     private static void publishPrefetchedOutputIfWaiting(
@@ -1294,14 +1223,7 @@ public final class PostTranslator {
     ) {
         Object waitingHolder = getExistingTimelineState(stateKey);
         if (waitingHolder == null) return;
-        String displayText = formatBilingual(output.translatedText, postText, bilingual);
-        Object available = createTrackedAvailableTranslation(
-                displayText,
-                originalPost,
-                output.translatedPolls,
-                output.providerName,
-                detectedSource
-        );
+        Object available = buildAvailableFromOutput(originalPost, postText, bilingual, output, detectedSource);
         TIMELINE_AUTO_RETRIED.remove(stateKey);
         postWriteComposeStateIfPending(waitingHolder, available);
     }
@@ -1579,6 +1501,23 @@ public final class PostTranslator {
         );
     }
 
+    private static Object buildAvailableFromOutput(
+            @Nullable Object originalPost,
+            String originalText,
+            boolean bilingual,
+            PostTranslationOutput output,
+            @Nullable String detectedSource
+    ) {
+        String displayText = formatBilingual(output.translatedText, originalText, bilingual);
+        return createTrackedAvailableTranslation(
+                displayText,
+                originalPost,
+                output.translatedPolls,
+                output.providerName,
+                detectedSource
+        );
+    }
+
     @Nullable
     static Object buildCachedTimelineAvailable(
             TranslationProvider provider,
@@ -1597,14 +1536,7 @@ public final class PostTranslator {
                 targetLanguage
         );
         if (cached == null) return null;
-        String displayText = formatBilingual(cached.translatedText, text, bilingual);
-        return createTrackedAvailableTranslation(
-                displayText,
-                originalPost,
-                cached.translatedPolls,
-                cached.providerName,
-                cached.detectedSource
-        );
+        return buildAvailableFromOutput(originalPost, text, bilingual, cached, cached.detectedSource);
     }
 
     private static void enqueueOnScreenBatchItem(OnScreenBatchItem item) {
@@ -1616,18 +1548,8 @@ public final class PostTranslator {
                 onScreenFlushScheduled = true;
             }
         }
-        if (shouldSchedule) {
-            boolean posted = false;
-            try {
-                Looper looper = Looper.getMainLooper();
-                if (looper != null) {
-                    posted = mainHandler().post(PostTranslator::flushPendingOnScreenBatch);
-                }
-            } catch (RuntimeException | LinkageError ignored) {
-            }
-            if (!posted) {
-                flushPendingOnScreenBatch();
-            }
+        if (shouldSchedule && !postToMainLooper(PostTranslator::flushPendingOnScreenBatch)) {
+            flushPendingOnScreenBatch();
         }
     }
 
@@ -1658,12 +1580,8 @@ public final class PostTranslator {
                 for (OnScreenBatchItem item : chunk) {
                     chunkKeys.add(item.stateKey);
                 }
-                TimelineTask task = new TimelineTask(chunkKeys, () -> runTimelineBatchTranslation(chunk));
-                try {
-                    TIMELINE_EXECUTOR.execute(task);
-                } catch (RuntimeException ignored) {
-                    task.onDropped();
-                }
+                submitInFlightTask(TIMELINE_EXECUTOR, TIMELINE_IN_FLIGHT, chunkKeys,
+                        () -> runTimelineBatchTranslation(chunk));
             }
         }
     }
@@ -1723,38 +1641,19 @@ public final class PostTranslator {
                     resolvedProviders[i] = hit.provider != null ? hit.provider : item.provider;
                     continue;
                 }
-                Integer idx = missTextToIndex.get(item.text);
-                if (idx == null) {
-                    idx = uniqueMissTexts.size();
-                    uniqueMissTexts.add(item.text);
-                    missTextToIndex.put(item.text, idx);
-                }
-                itemMissIndex[i] = idx;
+                itemMissIndex[i] = internUniqueText(item.text, uniqueMissTexts, missTextToIndex);
             }
 
             if (!uniqueMissTexts.isEmpty()) {
                 long startEpoch = TranslationCache.currentEpoch();
-                TranslationProvider producingProvider;
-                List<TranslationResult> fetched;
-                if (uniqueMissTexts.size() == 1) {
-                    ProviderTextResult single = translateTextCachedWithFallback(
-                            primaryProvider,
-                            uniqueMissTexts.get(0),
-                            sourceHint,
-                            targetLanguage
-                    );
-                    producingProvider = single.provider;
-                    fetched = Collections.singletonList(single.result);
-                } else {
-                    ProviderBatchResult batchResult = translateBatchWithFallback(
-                            primaryProvider,
-                            uniqueMissTexts,
-                            sourceHint,
-                            targetLanguage
-                    );
-                    producingProvider = batchResult.provider;
-                    fetched = batchResult.results;
-                }
+                ProviderBatchResult batchResult = translateMissesWithFallback(
+                        primaryProvider,
+                        uniqueMissTexts,
+                        sourceHint,
+                        targetLanguage
+                );
+                TranslationProvider producingProvider = batchResult.provider;
+                List<TranslationResult> fetched = batchResult.results;
                 if (fetched == null || fetched.size() < uniqueMissTexts.size()) {
                     throw new IOException("Translation batch returned incomplete results");
                 }
@@ -1785,20 +1684,8 @@ public final class PostTranslator {
             List<Object> availables = new ArrayList<>(batch.size());
             for (int i = 0; i < batch.size(); i++) {
                 OnScreenBatchItem item = batch.get(i);
-                TranslationResult res = resolvedResults[i];
-                TranslationProvider producing = resolvedProviders[i];
-                String displayText = formatBilingual(res.text, item.text, item.bilingual);
-                String detected = res.sourceLanguage != null ? res.sourceLanguage : item.sourceHint;
-                Object available = createTrackedAvailableTranslation(
-                        displayText,
-                        item.originalPost,
-                        Collections.emptyList(),
-                        producing.displayName(),
-                        detected
-                );
-                TIMELINE_AUTO_RETRIED.remove(item.stateKey);
                 holders.add(item.stateHolder);
-                availables.add(available);
+                availables.add(buildBatchItemAvailable(item, resolvedResults[i], resolvedProviders[i]));
             }
             publishTimelineBatchCompleted(holders, availables);
         } catch (Exception exception) {
@@ -1810,20 +1697,8 @@ public final class PostTranslator {
             for (int i = 0; i < batch.size(); i++) {
                 OnScreenBatchItem item = batch.get(i);
                 if (resolvedResults[i] != null && resolvedProviders[i] != null) {
-                    TranslationResult res = resolvedResults[i];
-                    TranslationProvider producing = resolvedProviders[i];
-                    String displayText = formatBilingual(res.text, item.text, item.bilingual);
-                    String detected = res.sourceLanguage != null ? res.sourceLanguage : item.sourceHint;
-                    Object available = createTrackedAvailableTranslation(
-                            displayText,
-                            item.originalPost,
-                            Collections.emptyList(),
-                            producing.displayName(),
-                            detected
-                    );
-                    TIMELINE_AUTO_RETRIED.remove(item.stateKey);
                     cachedHolders.add(item.stateHolder);
-                    cachedAvailables.add(available);
+                    cachedAvailables.add(buildBatchItemAvailable(item, resolvedResults[i], resolvedProviders[i]));
                 } else {
                     failedKeys.add(item.stateKey);
                     failedHolders.add(item.stateHolder);
@@ -1842,8 +1717,26 @@ public final class PostTranslator {
         }
     }
 
+    private static Object buildBatchItemAvailable(
+            OnScreenBatchItem item,
+            TranslationResult res,
+            TranslationProvider producing
+    ) {
+        String displayText = formatBilingual(res.text, item.text, item.bilingual);
+        String detected = res.sourceLanguage != null ? res.sourceLanguage : item.sourceHint;
+        Object available = createTrackedAvailableTranslation(
+                displayText,
+                item.originalPost,
+                Collections.emptyList(),
+                producing.displayName(),
+                detected
+        );
+        TIMELINE_AUTO_RETRIED.remove(item.stateKey);
+        return available;
+    }
+
     private static void publishTimelineBatchCompleted(List<Object> holders, List<Object> availables) {
-        Runnable apply = () -> {
+        runOnMainOrTestBridge(() -> {
             for (int i = 0; i < holders.size(); i++) {
                 try {
                     writeComposeStateValue(holders.get(i), availables.get(i));
@@ -1851,41 +1744,19 @@ public final class PostTranslator {
                     NewXLogger.printException(() -> "Failed to publish NewX timeline translation", exception);
                 }
             }
-        };
-        try {
-            Looper looper = Looper.getMainLooper();
-            if (looper != null && mainHandler().post(apply)) {
-                return;
-            }
-        } catch (RuntimeException | LinkageError ignored) {
-        }
-        if (composeBridgeForTest != null) {
-            apply.run();
-        }
+        });
     }
 
     private static void publishTimelineFailures(List<String> stateKeys, List<Object> stateHolders) {
         FailedEntry failure = new FailedEntry(nowMs());
-        Runnable applyFailure = () -> {
+        runOnMainOrTestBridge(() -> {
             for (Object holder : stateHolders) {
                 try {
                     writeComposeStateValue(holder, failure);
                 } catch (RuntimeException ignored) {
                 }
             }
-        };
-        try {
-            Looper looper = Looper.getMainLooper();
-            if (looper == null || !mainHandler().post(applyFailure)) {
-                if (composeBridgeForTest != null) {
-                    applyFailure.run();
-                }
-            }
-        } catch (RuntimeException | LinkageError ignored) {
-            if (composeBridgeForTest != null) {
-                applyFailure.run();
-            }
-        }
+        });
         // Schedule automatic recovery pass so visible cards heal after transient rate limits.
         List<Object> retryHolders = new ArrayList<>();
         for (int i = 0; i < stateKeys.size(); i++) {
@@ -1933,14 +1804,8 @@ public final class PostTranslator {
                     sourceLanguage,
                     targetLanguage
             );
-            String displayText = formatBilingual(output.translatedText, text, bilingual);
-            Object available = createTrackedAvailableTranslation(
-                    displayText,
-                    originalPost,
-                    output.translatedPolls,
-                    output.providerName,
-                    output.detectedSource != null ? output.detectedSource : sourceLanguage
-            );
+            String detected = output.detectedSource != null ? output.detectedSource : sourceLanguage;
+            Object available = buildAvailableFromOutput(originalPost, text, bilingual, output, detected);
             TIMELINE_AUTO_RETRIED.remove(stateKey);
             postWriteComposeState(stateHolder, available);
         } catch (Exception exception) {
@@ -2056,46 +1921,46 @@ public final class PostTranslator {
         throw new IllegalStateException("Unpatched timeline translation bridge");
     }
 
-    private static String readModelTextOrNull(Object postModel) {
+    @FunctionalInterface
+    private interface BridgeSupplier<T> {
+        T get();
+    }
+
+    private static <T> T readOrNull(BridgeSupplier<T> call) {
         try {
-            return readModelText(postModel);
-        } catch (ClassCastException exception) {
+            return call.get();
+        } catch (ClassCastException ignored) {
             return null;
         }
+    }
+
+    private static List<String> readPollListOrEmpty(BridgeSupplier<List<String>> call, String sourceName) {
+        try {
+            return call.get();
+        } catch (ClassCastException | IllegalArgumentException exception) {
+            NewXLogger.printException(() -> "Skipping malformed NewX " + sourceName + " poll choices", exception);
+            return Collections.emptyList();
+        }
+    }
+
+    private static String readModelTextOrNull(Object postModel) {
+        return readOrNull(() -> readModelText(postModel));
     }
 
     private static String readModelSourceLanguageOrNull(Object postModel) {
-        try {
-            return readModelSourceLanguage(postModel);
-        } catch (ClassCastException exception) {
-            return null;
-        }
+        return readOrNull(() -> readModelSourceLanguage(postModel));
     }
 
     private static List<String> readModelPollChoicesOrNull(Object postModel) {
-        try {
-            return readModelPollChoices(postModel);
-        } catch (ClassCastException | IllegalArgumentException exception) {
-            NewXLogger.printException(() -> "Skipping malformed NewX model poll choices", exception);
-            return Collections.emptyList();
-        }
+        return readPollListOrEmpty(() -> readModelPollChoices(postModel), "model");
     }
 
     private static List<String> readPollChoicesOrEmpty(Object presenter) {
-        try {
-            return readPollChoices(presenter);
-        } catch (ClassCastException | IllegalArgumentException exception) {
-            NewXLogger.printException(() -> "Skipping malformed NewX presenter poll choices", exception);
-            return Collections.emptyList();
-        }
+        return readPollListOrEmpty(() -> readPollChoices(presenter), "presenter");
     }
 
     private static Object readModelIdOrNull(Object postModel) {
-        try {
-            return readModelId(postModel);
-        } catch (ClassCastException exception) {
-            return null;
-        }
+        return readOrNull(() -> readModelId(postModel));
     }
 
     /** Resolves ordered poll labels from NewX's stable card-binding map through patch-time accessors. */
@@ -2220,23 +2085,23 @@ public final class PostTranslator {
         T execute(TranslationProvider candidate) throws IOException;
     }
 
-    @FunctionalInterface
-    private interface CandidateFailureLogger {
-        void log(TranslationProvider failed, TranslationProvider next, IOException failure);
-    }
-
     private static <T> T executeWithCircuitBreaker(
             TranslationProvider primary,
             ProviderOperation<T> operation,
-            CandidateFailureLogger logger
+            String failureAction
     ) throws IOException {
         List<TranslationProvider> candidates = orderedProvidersForRequest(primary);
         IOException lastFailure = null;
         for (int index = 0; index < candidates.size(); index++) {
             TranslationProvider candidate = candidates.get(index);
             boolean hasAnotherCandidate = index + 1 < candidates.size();
-            if (index > 0 && logger != null && lastFailure != null) {
-                logger.log(candidates.get(index - 1), candidate, lastFailure);
+            if (index > 0 && lastFailure != null) {
+                TranslationProvider failed = candidates.get(index - 1);
+                NewXLogger.printException(
+                        () -> "Translator " + failed.displayName() + failureAction + "; falling back to "
+                                + candidate.displayName(),
+                        lastFailure
+                );
             }
             try {
                 T result = TranslationHttp.runWithFastFail(
@@ -2274,11 +2139,7 @@ public final class PostTranslator {
                         TranslationCache.getOrLoadText(candidate, sourceLanguage, targetLanguage, text),
                         candidate
                 ),
-                (failed, next, failure) -> NewXLogger.printException(
-                        () -> "Translator " + failed.displayName() + " failed; falling back to "
-                                + next.displayName(),
-                        failure
-                )
+                " failed"
         );
     }
 
@@ -2294,11 +2155,7 @@ public final class PostTranslator {
                         candidate.translateText(text, sourceLanguage, targetLanguage),
                         candidate
                 ),
-                (failed, next, failure) -> NewXLogger.printException(
-                        () -> "Translator " + failed.displayName() + " batch failed; falling back to "
-                                + next.displayName(),
-                        failure
-                )
+                " batch failed"
         );
     }
 
@@ -2314,11 +2171,7 @@ public final class PostTranslator {
                         candidate.translateBatch(texts, sourceLanguage, targetLanguage),
                         candidate
                 ),
-                (failed, next, failure) -> NewXLogger.printException(
-                        () -> "Translator " + failed.displayName() + " batch failed; falling back to "
-                                + next.displayName(),
-                        failure
-                )
+                " batch failed"
         );
     }
 
@@ -2364,12 +2217,13 @@ public final class PostTranslator {
 
         List<TranslationProvider> candidates = orderedProvidersForRequest(provider);
         if (!candidates.get(0).supportsNativeBatch()) {
-            return translatePostAndPollsSequential(
+            return translateSequential(
                     candidates.get(0),
                     hasText ? text : null,
                     choices,
                     sourceLanguage,
-                    targetLanguage
+                    targetLanguage,
+                    true
             );
         }
 
@@ -2379,43 +2233,59 @@ public final class PostTranslator {
                         ? translatePostAndPollsBatched(
                                 candidate, hasText ? text : null, choices, sourceLanguage, targetLanguage
                         )
-                        : translatePostAndPollsSequentialSingleProvider(
-                                candidate, hasText ? text : null, choices, sourceLanguage, targetLanguage
+                        : translateSequential(
+                                candidate, hasText ? text : null, choices, sourceLanguage, targetLanguage, false
                         ),
-                (failed, next, failure) -> NewXLogger.printException(
-                        () -> "Translator " + failed.displayName()
-                                + " failed on post+polls; falling back to " + next.displayName(),
-                        failure
-                )
+                " failed on post+polls"
         );
     }
 
-    private static PostTranslationOutput translatePostAndPollsSequentialSingleProvider(
-            TranslationProvider candidate,
+    private static PostTranslationOutput translateSequential(
+            TranslationProvider provider,
             @Nullable String text,
             List<String> choices,
             @Nullable String sourceLanguage,
-            String targetLanguage
+            String targetLanguage,
+            boolean allowFallback
     ) throws IOException {
+        TranslationProvider activeProvider = provider;
         String translatedText = "";
         String detectedSource = null;
         if (text != null) {
-            TranslationResult postResult = TranslationCache.getOrLoadText(
-                    candidate, sourceLanguage, targetLanguage, text
-            );
-            translatedText = postResult.text;
-            detectedSource = postResult.sourceLanguage;
+            if (allowFallback) {
+                ProviderTextResult postResult = translateTextCachedWithFallback(
+                        activeProvider, text, sourceLanguage, targetLanguage
+                );
+                activeProvider = postResult.provider;
+                translatedText = postResult.result.text;
+                detectedSource = postResult.result.sourceLanguage;
+            } else {
+                TranslationResult postResult = TranslationCache.getOrLoadText(
+                        activeProvider, sourceLanguage, targetLanguage, text
+                );
+                translatedText = postResult.text;
+                detectedSource = postResult.sourceLanguage;
+            }
         }
         List<String> translatedPolls = new ArrayList<>(choices.size());
         for (String choice : choices) {
             String sourceHint = sourceLanguage == null ? detectedSource : sourceLanguage;
-            TranslationResult pollResult = TranslationCache.getOrLoadText(
-                    candidate, sourceHint, targetLanguage, choice
-            );
+            TranslationResult pollResult;
+            if (allowFallback) {
+                ProviderTextResult res = translateTextCachedWithFallback(
+                        activeProvider, choice, sourceHint, targetLanguage
+                );
+                activeProvider = res.provider;
+                pollResult = res.result;
+            } else {
+                pollResult = TranslationCache.getOrLoadText(
+                        activeProvider, sourceHint, targetLanguage, choice
+                );
+            }
             translatedPolls.add(pollResult.text);
             if (detectedSource == null) detectedSource = pollResult.sourceLanguage;
         }
-        return new PostTranslationOutput(translatedText, translatedPolls, detectedSource, candidate.displayName());
+        return new PostTranslationOutput(translatedText, translatedPolls, detectedSource, activeProvider.displayName());
     }
 
     private static PostTranslationOutput translatePostAndPollsBatched(
@@ -2478,43 +2348,6 @@ public final class PostTranslator {
         return new PostTranslationOutput(translatedText, translatedPolls, detectedSource, provider.displayName());
     }
 
-    private static PostTranslationOutput translatePostAndPollsSequential(
-            TranslationProvider provider,
-            String text,
-            List<String> choices,
-            String sourceLanguage,
-            String targetLanguage
-    ) throws IOException {
-        TranslationProvider activeProvider = provider;
-        String translatedText = "";
-        String detectedSource = null;
-        if (text != null) {
-            ProviderTextResult postResult = translateTextCachedWithFallback(
-                    activeProvider,
-                    text,
-                    sourceLanguage,
-                    targetLanguage
-            );
-            activeProvider = postResult.provider;
-            translatedText = postResult.result.text;
-            detectedSource = postResult.result.sourceLanguage;
-        }
-        List<String> translatedPolls = new ArrayList<>(choices.size());
-        for (String choice : choices) {
-            String sourceHint = sourceLanguage == null ? detectedSource : sourceLanguage;
-            ProviderTextResult pollResult = translateTextCachedWithFallback(
-                    activeProvider,
-                    choice,
-                    sourceHint,
-                    targetLanguage
-            );
-            activeProvider = pollResult.provider;
-            translatedPolls.add(pollResult.result.text);
-            if (detectedSource == null) detectedSource = pollResult.result.sourceLanguage;
-        }
-        return new PostTranslationOutput(translatedText, translatedPolls, detectedSource, activeProvider.displayName());
-    }
-
     private static void translateRequest(
             Object presenter,
             Object callback,
@@ -2534,16 +2367,8 @@ public final class PostTranslator {
                     sourceLanguage,
                     targetLanguage
             );
-            String displayText = formatBilingual(output.translatedText, text, bilingualEnabled());
-            Object entityList = buildEntityListBridge(displayText, originalPostModel);
-            String localizedSource = localizeSourceLanguage(
-                    sourceLanguage == null ? output.detectedSource : sourceLanguage,
-                    targetLanguage,
-                    output.providerName
-            );
-            postIfCurrent(presenter, generation, () -> {
-                publishCompletedBridge(callback, displayText, entityList, output.translatedPolls, localizedSource);
-            });
+            postIfCurrent(presenter, generation, () ->
+                    deliverTranslationCompleted(callback, originalPostModel, text, output, sourceLanguage, targetLanguage));
         } catch (Exception exception) {
             finishWithError(presenter, callback, generation, exception);
         }
@@ -2596,6 +2421,24 @@ public final class PostTranslator {
         if (localized == null || localized.isEmpty()) localized = language;
         if (localized == null || localized.isEmpty()) return providerName;
         return localized + " · " + providerName;
+    }
+
+    private static void deliverTranslationCompleted(
+            Object callback,
+            @Nullable Object postModel,
+            String postText,
+            PostTranslationOutput output,
+            @Nullable String sourceLanguage,
+            String targetLanguage
+    ) {
+        String displayText = formatBilingual(output.translatedText, postText, bilingualEnabled());
+        Object entityList = buildEntityListBridge(displayText, postModel);
+        String localizedSource = localizeSourceLanguage(
+                sourceLanguage == null ? output.detectedSource : sourceLanguage,
+                targetLanguage,
+                output.providerName
+        );
+        publishCompletedBridge(callback, displayText, entityList, output.translatedPolls, localizedSource);
     }
 
     private static void finishWithError(
@@ -2698,21 +2541,23 @@ public final class PostTranslator {
     }
 
     static TranslationProvider googleProvider() {
-        TranslationProvider override = googleProviderForTest;
-        if (override != null) return override;
-        for (TranslationProvider provider : TranslatorConfig.shared().providers()) {
-            if (TranslatorConfig.GOOGLE_ID.equals(provider.id())) return provider;
-        }
-        throw new IllegalStateException("Google translation provider is not registered");
+        return registeredProvider(googleProviderForTest, TranslatorConfig.GOOGLE_ID, "Google");
     }
 
     static TranslationProvider bingProvider() {
-        TranslationProvider override = bingProviderForTest;
-        if (override != null) return override;
+        return registeredProvider(bingProviderForTest, TranslatorConfig.BING_ID, "Bing");
+    }
+
+    private static TranslationProvider registeredProvider(
+            @Nullable TranslationProvider testOverride,
+            String id,
+            String label
+    ) {
+        if (testOverride != null) return testOverride;
         for (TranslationProvider provider : TranslatorConfig.shared().providers()) {
-            if (TranslatorConfig.BING_ID.equals(provider.id())) return provider;
+            if (id.equals(provider.id())) return provider;
         }
-        throw new IllegalStateException("Bing translation provider is not registered");
+        throw new IllegalStateException(label + " translation provider is not registered");
     }
 
     static String resolveTargetLanguage() {
@@ -2809,13 +2654,9 @@ public final class PostTranslator {
         });
         sheet.addButton(copy);
 
-        ButtonView toggle = new ButtonView(
-                activity,
-                ButtonView.ButtonStyle.TONAL,
-                strOrFallback("piko_newx_translation_sheet_show_original", "Show original")
+        ButtonView toggle = addHiddenTonalButton(
+                activity, sheet, "piko_newx_translation_sheet_show_original", "Show original"
         );
-        toggle.setPill(true);
-        toggle.setVisibility(View.GONE);
         toggle.setOnClickListener(ignored -> {
             if (translatedDisplay[0] == null) return;
             showingOriginal[0] = !showingOriginal[0];
@@ -2827,16 +2668,10 @@ public final class PostTranslator {
                 toggle.setText(strOrFallback("piko_newx_translation_sheet_show_original", "Show original"));
             }
         });
-        sheet.addButton(toggle);
 
-        ButtonView retry = new ButtonView(
-                activity,
-                ButtonView.ButtonStyle.TONAL,
-                strOrFallback("piko_newx_translation_sheet_retry", "Retry")
+        ButtonView retry = addHiddenTonalButton(
+                activity, sheet, "piko_newx_translation_sheet_retry", "Retry"
         );
-        retry.setPill(true);
-        retry.setVisibility(View.GONE);
-        sheet.addButton(retry);
 
         String effectiveSource = effectiveSourceHint(
                 sourceLanguage,
@@ -2947,6 +2782,23 @@ public final class PostTranslator {
         });
     }
 
+    private static ButtonView addHiddenTonalButton(
+            Activity activity,
+            TrayView sheet,
+            String key,
+            String fallback
+    ) {
+        ButtonView button = new ButtonView(activity, ButtonView.ButtonStyle.TONAL, strOrFallback(key, fallback));
+        button.setPill(true);
+        button.setVisibility(View.GONE);
+        sheet.addButton(button);
+        return button;
+    }
+
+    private static void toastFallback(String key, String fallback) {
+        Utils.showToastShort(strOrFallback(key, fallback));
+    }
+
     static String strOrFallback(String key, String fallback, Object... args) {
         try {
             String value = args.length == 0 ? StringRef.str(key) : StringRef.str(key, args);
@@ -2961,19 +2813,11 @@ public final class PostTranslator {
     }
 
     private static String readPostTextOrNull(Object post) {
-        try {
-            return readPostText(post);
-        } catch (ClassCastException exception) {
-            return null;
-        }
+        return readOrNull(() -> readPostText(post));
     }
 
     private static Object readCanonicalPostOrNull(Object post) {
-        try {
-            return readCanonicalPost(post);
-        } catch (ClassCastException exception) {
-            return null;
-        }
+        return readOrNull(() -> readCanonicalPost(post));
     }
 
     /** Uses the complete note body when available, otherwise the post's displayed text range. */
@@ -3054,11 +2898,7 @@ public final class PostTranslator {
     }
 
     private static Object readPostIdOrNull(Object post) {
-        try {
-            return readPostId(post);
-        } catch (ClassCastException exception) {
-            return null;
-        }
+        return readOrNull(() -> readPostId(post));
     }
 
     // Replaced at patch time with a typed read of the timeline post's text getter.
@@ -3230,41 +3070,19 @@ public final class PostTranslator {
         }
     }
 
-    private static final class TimelineTask implements Runnable {
+    private static final class InFlightTask implements Runnable {
+        private final Set<String> inFlightSet;
         private final List<String> stateKeys;
         private final Runnable delegate;
 
-        TimelineTask(String stateKey, Runnable delegate) {
-            this.stateKeys = Collections.singletonList(stateKey);
-            this.delegate = delegate;
-        }
-
-        TimelineTask(List<String> stateKeys, Runnable delegate) {
+        InFlightTask(Set<String> inFlightSet, List<String> stateKeys, Runnable delegate) {
+            this.inFlightSet = inFlightSet;
             this.stateKeys = stateKeys;
             this.delegate = delegate;
         }
 
         void onDropped() {
-            TIMELINE_IN_FLIGHT.removeAll(stateKeys);
-        }
-
-        @Override
-        public void run() {
-            delegate.run();
-        }
-    }
-
-    private static final class PrefetchTask implements Runnable {
-        private final List<String> stateKeys;
-        private final Runnable delegate;
-
-        PrefetchTask(List<String> stateKeys, Runnable delegate) {
-            this.stateKeys = stateKeys;
-            this.delegate = delegate;
-        }
-
-        void onDropped() {
-            PREFETCH_IN_FLIGHT.removeAll(stateKeys);
+            inFlightSet.removeAll(stateKeys);
         }
 
         @Override
@@ -3452,7 +3270,7 @@ public final class PostTranslator {
             for (int attempts = 0; attempts < 8; attempts++) {
                 if (offerFirst(runnable)) return true;
                 Runnable dropped = pollLast();
-                if (dropped instanceof TimelineTask task) {
+                if (dropped instanceof InFlightTask task) {
                     task.onDropped();
                 }
             }

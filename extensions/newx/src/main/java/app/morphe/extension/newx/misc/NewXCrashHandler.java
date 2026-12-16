@@ -4,8 +4,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -36,6 +34,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 import app.morphe.extension.crimera.logging.LogSanitizer;
+import app.morphe.extension.newx.utils.NewXUtils;
 import app.morphe.extension.shared.Utils;
 
 /**
@@ -138,17 +137,29 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
     /** Redacts auth tokens, bearer credentials, API keys, and sensitive URLs/query params. */
     static String sanitize(String value) {
         if (value == null || value.isEmpty()) return value;
-        String sanitized = AUTH_BEARER_PATTERN.matcher(value).replaceAll(AUTH_BEARER_PLACEHOLDER);
-        sanitized = BEARER_PATTERN.matcher(sanitized).replaceAll(BEARER_PLACEHOLDER);
-        sanitized = API_KEY_PATTERN.matcher(sanitized).replaceAll("[redacted]");
+        String sanitized = value;
+        boolean hasBearer = NewXUtils.containsIgnoreCaseAscii(sanitized, "bearer");
+        if (hasBearer) {
+            if (NewXUtils.containsIgnoreCaseAscii(sanitized, "authorization")) {
+                sanitized = AUTH_BEARER_PATTERN.matcher(sanitized).replaceAll(AUTH_BEARER_PLACEHOLDER);
+            }
+            sanitized = BEARER_PATTERN.matcher(sanitized).replaceAll(BEARER_PLACEHOLDER);
+        }
+        if (sanitized.contains("sk-") || sanitized.contains("AIza") || sanitized.contains("ghp_")) {
+            sanitized = API_KEY_PATTERN.matcher(sanitized).replaceAll("[redacted]");
+        }
         try {
             sanitized = SANITIZER.sanitize(sanitized);
         } catch (Throwable ignored) {
             // Fallback if LogSanitizer is unavailable: at least strip query parameters from URLs.
-            sanitized = URL_QUERY_PATTERN.matcher(sanitized).replaceAll("$1?[redacted]");
+            if (sanitized.indexOf('?') >= 0 && sanitized.contains("://")) {
+                sanitized = URL_QUERY_PATTERN.matcher(sanitized).replaceAll("$1?[redacted]");
+            }
         }
-        sanitized = sanitized.replace(AUTH_BEARER_PLACEHOLDER, "Authorization: Bearer [redacted]");
-        sanitized = sanitized.replace(BEARER_PLACEHOLDER, "Bearer [redacted]");
+        if (hasBearer) {
+            sanitized = sanitized.replace(AUTH_BEARER_PLACEHOLDER, "Authorization: Bearer [redacted]");
+            sanitized = sanitized.replace(BEARER_PLACEHOLDER, "Bearer [redacted]");
+        }
         return sanitized;
     }
 

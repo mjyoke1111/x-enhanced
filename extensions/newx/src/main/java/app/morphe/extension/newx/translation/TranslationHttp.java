@@ -12,6 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -148,23 +149,53 @@ final class TranslationHttp {
     }
 
     static String postForm(String url, Map<String, String> headers, Map<String, String> form) throws IOException {
+        return postEncodedForm(url, headers, form.entrySet(), form.get("api_key"));
+    }
+
+    static String postFormPairs(
+            String url,
+            Map<String, String> headers,
+            List<Map.Entry<String, String>> formFields
+    ) throws IOException {
+        return postEncodedForm(url, headers, formFields, findFormApiKey(formFields));
+    }
+
+    private static String postEncodedForm(
+            String url,
+            Map<String, String> headers,
+            Iterable<Map.Entry<String, String>> formFields,
+            String extraSecret
+    ) throws IOException {
         StringBuilder encoded = new StringBuilder();
-        for (Map.Entry<String, String> field : form.entrySet()) {
-            if (encoded.length() > 0) encoded.append('&');
-            encoded.append(URLEncoder.encode(field.getKey(), UTF_8))
-                    .append('=')
-                    .append(URLEncoder.encode(field.getValue(), UTF_8));
+        if (formFields != null) {
+            for (Map.Entry<String, String> field : formFields) {
+                if (field == null || field.getKey() == null) continue;
+                String value = field.getValue() == null ? "" : field.getValue();
+                if (encoded.length() > 0) encoded.append('&');
+                encoded.append(URLEncoder.encode(field.getKey(), UTF_8))
+                        .append('=')
+                        .append(URLEncoder.encode(value, UTF_8));
+            }
         }
         String payload = encoded.toString();
-        String formApiKey = form.get("api_key");
         return executeWithRetry(() -> post(
                 url,
                 headers,
                 "application/x-www-form-urlencoded; charset=UTF-8",
                 payload,
                 READ_TIMEOUT_MILLIS,
-                formApiKey
+                extraSecret
         ));
+    }
+
+    private static String findFormApiKey(List<Map.Entry<String, String>> formFields) {
+        if (formFields == null) return null;
+        for (Map.Entry<String, String> field : formFields) {
+            if (field != null && "api_key".equals(field.getKey())) {
+                return field.getValue();
+            }
+        }
+        return null;
     }
 
     static String executeWithRetry(IoSupplier<String> action) throws IOException {

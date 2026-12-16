@@ -5,6 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.os.Looper;
 
 import org.junit.After;
 import org.junit.Before;
@@ -367,9 +370,10 @@ public final class PostTranslatorTest {
         assertEquals(1, googleCalls.get());
         assertEquals(1, bingCalls.get());
 
-        // During the 60s cooldown, requests route directly to Bing without touching Google.
+        assertEquals(30_000L, PostTranslator.RATE_LIMIT_COOLDOWN_MS);
+        // During the 30s cooldown, requests route directly to Bing without touching Google.
         failGoogle.set(false);
-        PostTranslator.setClockForTest(baseTime + 30_000L);
+        PostTranslator.setClockForTest(baseTime + 15_000L);
         List<TranslationProvider> ordered = PostTranslator.orderedProvidersForRequest(stubGoogle);
         assertEquals(Arrays.asList(stubBing, stubGoogle), ordered);
 
@@ -381,7 +385,7 @@ public final class PostTranslatorTest {
         assertEquals(1, googleCalls.get());
         assertEquals(2, bingCalls.get());
 
-        // After 60s expiry, Google recovers and serves requests again.
+        // After 30s expiry, Google recovers and serves requests again.
         PostTranslator.setClockForTest(baseTime + PostTranslator.RATE_LIMIT_COOLDOWN_MS + 1L);
         assertFalse(PostTranslator.isProviderInCooldownForTest(TranslatorConfig.GOOGLE_ID));
 
@@ -395,7 +399,8 @@ public final class PostTranslatorTest {
     }
 
     @Test
-    public void transientErrorUses15sCooldownAndBatchAndPollFailoverUsesBing() throws Exception {
+    public void transientErrorUses10sCooldownAndBatchAndPollFailoverUsesBing() throws Exception {
+        assertEquals(10_000L, PostTranslator.TRANSIENT_ERROR_COOLDOWN_MS);
         AtomicInteger googleBatchCalls = new AtomicInteger();
         AtomicInteger bingBatchCalls = new AtomicInteger();
 
@@ -575,6 +580,115 @@ public final class PostTranslatorTest {
         } finally {
             Locale.setDefault(previous);
         }
+    }
+
+    @Test
+    public void prefetchAndOnScreenBatchSizeIncreasedToTwelve() throws Exception {
+        List<Integer> prefetchSizes = new ArrayList<>();
+        TranslationProvider prefetchStub = new TranslationProvider() {
+            @Override public String id() { return "google"; }
+            @Override public String displayName() { return "Google"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+
+            @Override
+            public TranslationResult translateText(String text, String sourceHint, String targetLanguage) {
+                prefetchSizes.add(1);
+                return new TranslationResult("T:" + text, "ja");
+            }
+
+            @Override
+            public List<TranslationResult> translateBatch(List<String> texts, String sourceHint, String targetLanguage) {
+                prefetchSizes.add(texts.size());
+                List<TranslationResult> out = new ArrayList<>(texts.size());
+                for (String item : texts) {
+                    out.add(new TranslationResult("T:" + item, "ja"));
+                }
+                return out;
+            }
+
+            @Override
+            public TranslationResult translatePost(String postId, String postText, String targetLanguage) {
+                return translateText(postText, null, targetLanguage);
+            }
+        };
+
+        // 5 priority posts + 14 remaining "ja" posts -> batches of [5, 12, 2].
+        List<PostTranslator.PrefetchPostInput> posts = new ArrayList<>();
+        for (int i = 0; i < 19; i++) {
+            posts.add(new PostTranslator.PrefetchPostInput("p-" + i, "テスト投稿" + i, "ja", Collections.emptyList()));
+        }
+        PostTranslator.prefetchBatchForTest(
+                posts,
+                Collections.emptyList(),
+                prefetchStub,
+                "en",
+                false,
+                Collections.emptySet(),
+                Runnable::run
+        );
+        assertEquals(Arrays.asList(5, 12, 2), prefetchSizes);
+
+        // Verify ON_SCREEN_BATCH_SIZE == 12 splits 14 queued items into [12, 2].
+        PostTranslator.composeBridgeForTest = new PostTranslator.ComposeBridgeForTest() {
+            @Override public Object createState(Object initialValue) { return new AtomicReference<>(initialValue); }
+            @Override @SuppressWarnings("unchecked")
+            public Object readState(Object holder) { return ((AtomicReference<Object>) holder).get(); }
+            @Override @SuppressWarnings("unchecked")
+            public void writeState(Object holder, Object value) { ((AtomicReference<Object>) holder).set(value); }
+        };
+        PostTranslator.availableBuilderForTest = (text, post, polls) -> "AVAIL:" + text;
+
+        List<Integer> onScreenSizes = Collections.synchronizedList(new ArrayList<>());
+        TranslationProvider onScreenStub = new TranslationProvider() {
+            @Override public String id() { return "google"; }
+            @Override public String displayName() { return "Google"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+            @Override public TranslationResult translateText(String text, String s, String tg) {
+                onScreenSizes.add(1);
+                return new TranslationResult("T:" + text, "ja");
+            }
+            @Override public List<TranslationResult> translateBatch(List<String> texts, String s, String tg) {
+                onScreenSizes.add(texts.size());
+                List<TranslationResult> out = new ArrayList<>(texts.size());
+                for (String item : texts) out.add(new TranslationResult("T:" + item, "ja"));
+                return out;
+            }
+            @Override public TranslationResult translatePost(String id, String text, String tg) {
+                return translateText(text, null, tg);
+            }
+        };
+        PostTranslator.googleProviderForTest = onScreenStub;
+
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < 14; i++) {
+            String key = "batch12-" + i;
+            keys.add(key);
+            Object holder = PostTranslator.createComposeStateValue(null);
+            PostTranslator.enqueueOnScreenBatchItemForTest(
+                    PostTranslator.createOnScreenBatchItemForTest(
+                            key, holder, onScreenStub, new Object(), "画面投稿" + i, "ja", "en", false
+                    )
+            );
+        }
+        shadowOf(Looper.getMainLooper()).idle();
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (System.currentTimeMillis() < deadline) {
+            boolean anyInFlight = false;
+            for (String key : keys) {
+                if (PostTranslator.isTimelineInFlightForTest(key)) {
+                    anyInFlight = true;
+                    break;
+                }
+            }
+            if (!anyInFlight && onScreenSizes.size() >= 2) break;
+            Thread.sleep(5L);
+        }
+        shadowOf(Looper.getMainLooper()).idle();
+
+        Collections.sort(onScreenSizes);
+        assertEquals(Arrays.asList(2, 12), onScreenSizes);
     }
 
     private static void putBooleanSetting(String key, boolean value) throws ReflectiveOperationException {

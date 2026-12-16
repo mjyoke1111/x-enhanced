@@ -6,6 +6,9 @@ import android.os.Looper;
 import androidx.annotation.Nullable;
 
 import java.io.IOException;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -32,6 +35,7 @@ import app.morphe.extension.newx.settings.NewXLogger;
  */
 public final class QuotedPostTranslator {
     public static final String QUOTED_AUTO_SETTING = "newx.translation.quoted_auto";
+    public static final String NESTED_QUOTED_AUTO_SETTING = "newx.translation.nested_quoted_auto";
 
     static final long RETRY_TTL_MS = 30_000L;
     private static final int QUOTED_QUEUE_CAPACITY = 64;
@@ -50,8 +54,9 @@ public final class QuotedPostTranslator {
                 }
             };
     private static final Set<String> QUOTED_IN_FLIGHT = ConcurrentHashMap.newKeySet();
-    private static final Map<Object, QuotedOriginal> ORIGINAL_BUNDLES =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ReferenceQueue<Object> BUNDLE_REF_QUEUE = new ReferenceQueue<>();
+    private static final ConcurrentHashMap<IdentityWeakRef, QuotedOriginal> ORIGINAL_BUNDLES =
+            new ConcurrentHashMap<>();
     private static final Map<Object, QuotedOriginal> WAITING_QUOTED_ORIGINALS =
             Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -94,6 +99,7 @@ public final class QuotedPostTranslator {
         }
         QUOTED_IN_FLIGHT.clear();
         WAITING_QUOTED_ORIGINALS.clear();
+        drainBundleRefs();
         long nextEpoch = QUOTED_EPOCH.incrementAndGet();
         Object epochHolder = quotedEpochState;
         if (epochHolder != null) {
@@ -114,6 +120,15 @@ public final class QuotedPostTranslator {
     }
 
     /**
+     * Active when main auto-translation is enabled and the user has not turned off nested
+     * quoted-post auto-translation separately.
+     */
+    public static boolean isNestedEnabled() {
+        return PostTranslator.autoTranslateEnabled()
+                && SettingsRegistry.getBooleanOrDefault(NESTED_QUOTED_AUTO_SETTING, true);
+    }
+
+    /**
      * Hooked inside X's quoted-post composable right after {@code startRestartGroup}. Returns
      * {@code null} when the original text/range/entities should remain untouched, or a
      * {@link QuotedResult} carrying synchronized {@code (text, displayTextRange, entityList)}.
@@ -124,15 +139,40 @@ public final class QuotedPostTranslator {
             @Nullable Object displayTextRange,
             @Nullable Object entityList
     ) {
+        return translateQuotedPostWithEnabled(text, displayTextRange, entityList, isEnabled());
+    }
+
+    /**
+     * Hooked inside X's nested quoted-post composable ({@code com.x.ui.common.post.quote.nested})
+     * when {@link #isNestedEnabled()} is active. Returns {@code null} when the original
+     * text/range/entities should remain untouched, or a {@link QuotedResult} carrying synchronized
+     * {@code (text, displayTextRange, entityList)}.
+     */
+    @Nullable
+    public static Object translateNestedQuotedPost(
+            @Nullable String text,
+            @Nullable Object displayTextRange,
+            @Nullable Object entityList
+    ) {
+        return translateQuotedPostWithEnabled(text, displayTextRange, entityList, isNestedEnabled());
+    }
+
+    @Nullable
+    private static Object translateQuotedPostWithEnabled(
+            @Nullable String text,
+            @Nullable Object displayTextRange,
+            @Nullable Object entityList,
+            boolean enabled
+    ) {
         if (text == null) return null;
         try {
-            QuotedOriginal unwrapped = entityList == null ? null : ORIGINAL_BUNDLES.get(entityList);
+            QuotedOriginal unwrapped = lookupOriginalBundle(entityList);
             boolean wasTranslated = unwrapped != null;
             String origText = wasTranslated ? unwrapped.text : text;
             Object origRange = wasTranslated ? unwrapped.displayTextRange : displayTextRange;
             Object origEntities = wasTranslated ? unwrapped.entityList : entityList;
 
-            if (!isEnabled()) {
+            if (!enabled) {
                 Object existingEpoch = quotedEpochState;
                 if (existingEpoch != null) {
                     try {
@@ -428,7 +468,7 @@ public final class QuotedPostTranslator {
         if (testBuilder != null) {
             QuotedResult built = testBuilder.build(displayText, origText, origRange, origEntities);
             if (built.entityList != null) {
-                ORIGINAL_BUNDLES.put(built.entityList, new QuotedOriginal(origText, origRange, origEntities));
+                rememberOriginalBundle(built.entityList, new QuotedOriginal(origText, origRange, origEntities));
             }
             return built;
         }
@@ -436,7 +476,7 @@ public final class QuotedPostTranslator {
         Object newRange = createDisplayTextRange(0, cpCount);
         Object newEntities = PostEntitySpanner.respanEntityList(displayText, origEntities);
         if (newEntities != null) {
-            ORIGINAL_BUNDLES.put(newEntities, new QuotedOriginal(origText, origRange, origEntities));
+            rememberOriginalBundle(newEntities, new QuotedOriginal(origText, origRange, origEntities));
         }
         return new QuotedResult(displayText, newRange, newEntities);
     }
@@ -630,9 +670,52 @@ public final class QuotedPostTranslator {
         }
     }
 
+    @Nullable
+    private static QuotedOriginal lookupOriginalBundle(@Nullable Object entityList) {
+        if (entityList == null) return null;
+        drainBundleRefs();
+        return ORIGINAL_BUNDLES.get(new IdentityWeakRef(entityList, null));
+    }
+
+    private static void rememberOriginalBundle(Object translatedEntities, QuotedOriginal original) {
+        if (translatedEntities == null || original == null) return;
+        drainBundleRefs();
+        ORIGINAL_BUNDLES.put(new IdentityWeakRef(translatedEntities, BUNDLE_REF_QUEUE), original);
+    }
+
+    private static void drainBundleRefs() {
+        Reference<?> ref;
+        while ((ref = BUNDLE_REF_QUEUE.poll()) != null) {
+            ORIGINAL_BUNDLES.remove(ref);
+        }
+    }
+
     // Replaced at patch time by QuotedPostTranslationHooks with X's DisplayTextRange.<init>(II)V.
-    private static Object createDisplayTextRange(int startIdx, int endIdx) {
+    static Object createDisplayTextRange(int startIdx, int endIdx) {
         throw new IllegalStateException("Unpatched quoted-post translation bridge");
+    }
+
+    private static final class IdentityWeakRef extends WeakReference<Object> {
+        private final int identityHash;
+
+        IdentityWeakRef(Object referent, @Nullable ReferenceQueue<Object> queue) {
+            super(referent, queue);
+            this.identityHash = System.identityHashCode(referent);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof IdentityWeakRef ref)) return false;
+            if (identityHash != ref.identityHash) return false;
+            Object mine = get();
+            return mine != null && mine == ref.get();
+        }
+
+        @Override
+        public int hashCode() {
+            return identityHash;
+        }
     }
 
     @FunctionalInterface

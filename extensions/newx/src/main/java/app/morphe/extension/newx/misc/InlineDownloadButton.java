@@ -1,15 +1,12 @@
 package app.morphe.extension.newx.misc;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import app.morphe.extension.crimera.sheet.MediaPickerDialog;
 import app.morphe.extension.crimera.sheet.MediaPickerItem;
 import app.morphe.extension.newx.ui.Theme;
 import app.morphe.extension.newx.utils.NewXUtils;
-import android.app.AlertDialog;
 import android.app.Application;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.net.Uri;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -35,8 +32,6 @@ import app.morphe.extension.crimera.downloader.model.BatchResult;
 import app.morphe.extension.crimera.downloader.model.ConflictPolicy;
 import app.morphe.extension.crimera.downloader.model.DownloadRequest;
 import app.morphe.extension.crimera.downloader.model.EnqueueState;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import app.morphe.extension.newx.settings.NewXLogger;
 import app.morphe.extension.crimera.settings.SettingsRegistry;
@@ -52,11 +47,6 @@ public final class InlineDownloadButton {
     private static final String QUALITY_ASK = "ask";
     private static final String QUALITY_ORIGINAL = "original";
     private static final String QUALITY_HIGHEST = "highest";
-    /**
-     * NewX video variants carry only url/bitrate/contentType. Twitter encodes each mp4 variant's
-     * resolution in the URL path (`.../vid/1280x720/....mp4`), so the chooser reads it from there.
-     */
-    private static final Pattern VIDEO_RESOLUTION_PATTERN = Pattern.compile("/(\\d{2,5}x\\d{2,5})/");
     /** Named twimg image sizes, in the order offered by the resolution chooser. */
     private static final String[] NAMED_IMAGE_SIZES = {"4096x4096", "large", "medium", "small"};
     private static final int[] NAMED_IMAGE_CAPS = {4096, 2048, 1200, 680};
@@ -151,8 +141,7 @@ public final class InlineDownloadButton {
             // Media parsing and storage IPC run off the UI thread; the picker and result
             // toasts are posted back. The event is still consumed synchronously so the
             // native share handler does not run for the download action.
-            Context applicationContext = context.getApplicationContext();
-            Context safeContext = applicationContext != null ? applicationContext : context;
+            Context safeContext = safeAppContext(context);
             CLICK_EXECUTOR.execute(() -> resolveAndPresent(safeContext, post, null, longPress, false));
             return true;
         } catch (RuntimeException exception) {
@@ -173,10 +162,14 @@ public final class InlineDownloadButton {
             List<?> media
     ) {
         if (context == null || post == null || media == null || media.isEmpty()) return;
-        Context applicationContext = context.getApplicationContext();
-        Context safeContext = applicationContext != null ? applicationContext : context;
+        Context safeContext = safeAppContext(context);
         List<Object> mediaCopy = new ArrayList<>(media);
         CLICK_EXECUTOR.execute(() -> resolveAndPresent(safeContext, post, mediaCopy, false, true));
+    }
+
+    private static Context safeAppContext(Context context) {
+        Context applicationContext = context.getApplicationContext();
+        return applicationContext != null ? applicationContext : context;
     }
 
     private static void resolveAndPresent(
@@ -266,21 +259,11 @@ public final class InlineDownloadButton {
                     || ResolutionChooserDialog.canExtractAudio(single);
             // A saved quality preference makes a tap download straight away, which would leave no
             // way back to the chooser, so long press opens it. With "ask", tap already does.
-            if (longPress) {
-                if (hasChooserChoices) {
-                    showResolutionChooser(context, single, postContext, username, 0, 1);
-                } else {
-                    enqueueSingleDownload(context, single, postContext, username, 0, 1);
-                }
-                return;
-            }
-            DownloadItem preferred = autoSelectedOption(single);
-            if (preferred != null) {
-                enqueueSingleDownload(context, preferred, postContext, username, 0, 1);
-            } else if (hasChooserChoices) {
+            DownloadItem preferred = longPress ? null : autoSelectedOption(single);
+            if (preferred == null && hasChooserChoices) {
                 showResolutionChooser(context, single, postContext, username, 0, 1);
             } else {
-                enqueueSingleDownload(context, single, postContext, username, 0, 1);
+                enqueueSingleDownload(context, preferred != null ? preferred : single, postContext, username, 0, 1);
             }
             return;
         }
@@ -309,30 +292,24 @@ public final class InlineDownloadButton {
         if (post == null) return false;
 
         try {
-            Object canonicalPost = canonicalPost(post);
-            if (hasCompositionDownloadableMedia(mediaForCanonical(canonicalPost))) return true;
-            if (hasBroadcastMedia(legacyCardForCanonical(canonicalPost))) return true;
-
-            Object repostedPost = getRepostedPost(post);
-            if (repostedPost != null) {
-                Object repostedCanonicalPost = getRepostedCanonicalPost(repostedPost);
-                if (hasCompositionDownloadableMedia(mediaForCanonical(repostedCanonicalPost))
-                        || hasBroadcastMedia(legacyCardForCanonical(repostedCanonicalPost))) {
-                    return true;
-                }
-            }
-
+            if (hasCanonicalMediaOrBroadcast(canonicalPost(post))) return true;
+            if (hasCanonicalMediaOrBroadcast(repostedCanonicalPost(post))) return true;
             Object quotedPost = getQuotedPost(post);
-            if (quotedPost != null) {
-                Object quotedCanonicalPost = canonicalPost(quotedPost);
-                return hasCompositionDownloadableMedia(mediaForCanonical(quotedCanonicalPost))
-                        || hasBroadcastMedia(legacyCardForCanonical(quotedCanonicalPost));
-            }
-            return false;
+            return quotedPost != null && hasCanonicalMediaOrBroadcast(canonicalPost(quotedPost));
         } catch (RuntimeException exception) {
             NewXLogger.printException(() -> "Failed to check NewX post media", exception);
             return false;
         }
+    }
+
+    private static boolean hasCanonicalMediaOrBroadcast(Object canonicalPost) {
+        return canonicalPost != null && (hasCompositionDownloadableMedia(mediaForCanonical(canonicalPost))
+                || hasBroadcastMedia(legacyCardForCanonical(canonicalPost)));
+    }
+
+    private static Object repostedCanonicalPost(Object post) {
+        Object repostedPost = getRepostedPost(post);
+        return repostedPost == null ? null : getRepostedCanonicalPost(repostedPost);
     }
 
     // Release-neutral placeholder: alpha and beta action constructors are injected at patch time.
@@ -458,15 +435,19 @@ public final class InlineDownloadButton {
 
     private static String urlKey(String url) {
         if (url == null) return null;
-        int cut = url.length();
-        int query = url.indexOf('?');
-        if (query >= 0) cut = query;
-        int fragment = url.indexOf('#');
-        if (fragment >= 0 && fragment < cut) cut = fragment;
+        int cut = baseUrlEnd(url);
         int slash = url.lastIndexOf('/', cut - 1);
         int dot = url.lastIndexOf('.', cut - 1);
         if (dot > slash && slash >= 0) cut = dot;
         return url.substring(0, cut);
+    }
+
+    private static int baseUrlEnd(String url) {
+        int cut = url.length();
+        int query = url.indexOf('?');
+        if (query >= 0) cut = query;
+        int fragment = url.indexOf('#');
+        return (fragment >= 0 && fragment < cut) ? fragment : cut;
     }
 
     private static final class ResolvedMedia {
@@ -485,13 +466,10 @@ public final class InlineDownloadButton {
 
     private static ResolvedMedia resolveMediaFor(Object post) {
         if (post == null) {
-            return new ResolvedMedia(java.util.Collections.emptyList(), null);
+            return new ResolvedMedia(Collections.emptyList(), null);
         }
 
-        Object repostedPost = getRepostedPost(post);
-        List<?> repostedMedia = repostedPost == null
-                ? java.util.Collections.emptyList()
-                : mediaForCanonical(getRepostedCanonicalPost(repostedPost));
+        List<?> repostedMedia = mediaForCanonical(repostedCanonicalPost(post));
         List<?> canonicalMedia = mediaForCanonical(canonicalPost(post));
         List<?> ownOrReposted = selectMedia(canonicalMedia, repostedMedia);
         if (!ownOrReposted.isEmpty()) {
@@ -505,13 +483,13 @@ public final class InlineDownloadButton {
                 return new ResolvedMedia(quotedMedia, quotedPost);
             }
         }
-        return new ResolvedMedia(java.util.Collections.emptyList(), post);
+        return new ResolvedMedia(Collections.emptyList(), post);
     }
 
     private static List<?> mediaForCanonical(Object canonicalPost) {
-        if (canonicalPost == null) return java.util.Collections.emptyList();
+        if (canonicalPost == null) return Collections.emptyList();
         Object media = getPostMedia(canonicalPost);
-        return media instanceof List<?> list ? list : java.util.Collections.emptyList();
+        return media instanceof List<?> list ? list : Collections.emptyList();
     }
 
     private static Object legacyCardForCanonical(Object canonicalPost) {
@@ -523,28 +501,21 @@ public final class InlineDownloadButton {
         if (post == null) return null;
 
         try {
-            Object canonicalPost = canonicalPost(post);
-            Object canonicalCard = legacyCardForCanonical(canonicalPost);
-            if (hasBroadcastMedia(canonicalCard)) return canonicalCard;
-
-            Object repostedPost = getRepostedPost(post);
-            if (repostedPost != null) {
-                Object repostedCanonicalPost = getRepostedCanonicalPost(repostedPost);
-                Object repostedCard = legacyCardForCanonical(repostedCanonicalPost);
-                if (hasBroadcastMedia(repostedCard)) return repostedCard;
-            }
-
+            Object card = broadcastCardForCanonical(canonicalPost(post));
+            if (card != null) return card;
+            card = broadcastCardForCanonical(repostedCanonicalPost(post));
+            if (card != null) return card;
             Object quotedPost = getQuotedPost(post);
-            if (quotedPost != null) {
-                Object quotedCanonicalPost = canonicalPost(quotedPost);
-                Object quotedCard = legacyCardForCanonical(quotedCanonicalPost);
-                if (hasBroadcastMedia(quotedCard)) return quotedCard;
-            }
-            return null;
+            return quotedPost == null ? null : broadcastCardForCanonical(canonicalPost(quotedPost));
         } catch (RuntimeException exception) {
             NewXLogger.printException(() -> "Failed to read NewX legacy card", exception);
             return null;
         }
+    }
+
+    private static Object broadcastCardForCanonical(Object canonicalPost) {
+        Object card = legacyCardForCanonical(canonicalPost);
+        return hasBroadcastMedia(card) ? card : null;
     }
 
     static boolean hasBroadcastMedia(Object legacyCard) {
@@ -677,7 +648,7 @@ public final class InlineDownloadButton {
             String mimeType = exportAsGif ? "image/gif" : (exportAsWebp ? "image/webp" : "video/mp4");
             String optionLabel = variant.resolution != null ? variant.resolution : label;
             String detail = formatBitRate(variant.bitRate);
-            options.add(new DownloadItem(
+            options.add(DownloadItem.option(
                     variant.url,
                     extension,
                     mimeType,
@@ -686,8 +657,7 @@ public final class InlineDownloadButton {
                     thumbnailCacheUrl,
                     variant.resolution,
                     detail,
-                    null,
-                    java.util.Collections.emptyList()
+                    null
             ));
         }
         // mp4Variants sorts by descending bitrate, so the first entry is the current default.
@@ -771,11 +741,7 @@ public final class InlineDownloadButton {
     }
 
     private static String pathExtension(String url) {
-        int end = url.length();
-        int query = url.indexOf('?');
-        if (query >= 0) end = query;
-        int fragment = url.indexOf('#');
-        if (fragment >= 0 && fragment < end) end = fragment;
+        int end = baseUrlEnd(url);
         int lastSlash = url.lastIndexOf('/', end - 1);
         int dot = url.lastIndexOf('.', end - 1);
         if (dot <= lastSlash || dot >= end - 1) return null;
@@ -793,7 +759,7 @@ public final class InlineDownloadButton {
         String resolution = resolutionLabel(size);
         ImageFormat format = detectImageFormat(url);
         List<DownloadItem> options = new ArrayList<>();
-        options.add(new DownloadItem(
+        options.add(DownloadItem.option(
                 originalImageUrl(url, format.queryFormat),
                 format.extension,
                 format.mimeType,
@@ -802,15 +768,14 @@ public final class InlineDownloadButton {
                 thumbnailCacheUrl,
                 resolution,
                 resolution,
-                "original",
-                java.util.Collections.emptyList()
+                "original"
         ));
 
         if (size != null && isTwimgHost(url)) {
             for (int index = 0; index < NAMED_IMAGE_SIZES.length; index++) {
                 int cap = NAMED_IMAGE_CAPS[index];
                 String optionResolution = resolutionLabel(scaleToFit(size[0], size[1], cap));
-                options.add(new DownloadItem(
+                options.add(DownloadItem.option(
                         imageUrlWithFormatAndName(url, format.queryFormat, NAMED_IMAGE_SIZES[index]),
                         format.extension,
                         format.mimeType,
@@ -819,8 +784,7 @@ public final class InlineDownloadButton {
                         thumbnailCacheUrl,
                         optionResolution,
                         optionResolution,
-                        NAMED_IMAGE_SIZES[index],
-                        java.util.Collections.emptyList()
+                        NAMED_IMAGE_SIZES[index]
                 ));
             }
         }
@@ -943,12 +907,7 @@ public final class InlineDownloadButton {
 
     private static String imageUrlWithFormatAndName(String url, String format, String name) {
         if (!isTwimgHost(url)) return url;
-        int cut = url.length();
-        int queryIndex = url.indexOf('?');
-        if (queryIndex >= 0) cut = Math.min(cut, queryIndex);
-        int fragmentIndex = url.indexOf('#');
-        if (fragmentIndex >= 0) cut = Math.min(cut, fragmentIndex);
-        return url.substring(0, cut) + "?format=" + format + "&name=" + name;
+        return url.substring(0, baseUrlEnd(url)) + "?format=" + format + "&name=" + name;
     }
 
     private static String imageUrlWithName(String url, String name) {
@@ -1004,8 +963,7 @@ public final class InlineDownloadButton {
 
             String url = value.substring(start, bitRateStart);
             String contentType = value.substring(contentTypeStart + 14, end);
-            if (NewXUtils.isHttpUrl(url) &&
-                    (contentType.equalsIgnoreCase("video/mp4") || NewXUtils.containsIgnoreCaseAscii(url, ".mp4"))) {
+            if (isHttpMp4Variant(url, contentType)) {
                 variants.add(new Variant(
                         url,
                         parseBitRate(value.substring(bitRateStart + 10, contentTypeStart)),
@@ -1019,8 +977,30 @@ public final class InlineDownloadButton {
     }
 
     private static String resolutionFromUrl(String url) {
-        Matcher matcher = VIDEO_RESOLUTION_PATTERN.matcher(url);
-        return matcher.find() ? matcher.group(1) : null;
+        int len = url.length();
+        int slash = url.indexOf('/');
+        while (slash >= 0) {
+            int nextSlash = url.indexOf('/', slash + 1);
+            if (nextSlash < 0) break;
+            int xPos = url.indexOf('x', slash + 1);
+            if (xPos > slash + 1 && xPos < nextSlash - 1
+                    && isDigitsCountInRange(url, slash + 1, xPos, 2, 5)
+                    && isDigitsCountInRange(url, xPos + 1, nextSlash, 2, 5)) {
+                return url.substring(slash + 1, nextSlash);
+            }
+            slash = nextSlash;
+        }
+        return null;
+    }
+
+    private static boolean isDigitsCountInRange(String s, int start, int end, int min, int max) {
+        int count = end - start;
+        if (count < min || count > max) return false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
     }
 
     private static int parseBitRate(String value) {
@@ -1047,12 +1027,11 @@ public final class InlineDownloadButton {
                 new MediaPickerDialog.Listener<DownloadItem>() {
                     @Override
                     public void onDownloadItem(int index) {
-                        if (index >= 0 && index < downloads.size()) {
-                            DownloadItem item = downloads.get(index);
-                            DownloadItem preferred = autoSelectedOption(item);
+                        DownloadItem item = itemAtOrNull(downloads, index);
+                        if (item != null) {
                             enqueueSingleDownload(
                                     context,
-                                    preferred != null ? preferred : item,
+                                    pickPreferredOrRaw(item),
                                     postContext,
                                     username,
                                     index,
@@ -1078,26 +1057,19 @@ public final class InlineDownloadButton {
 
                     @Override
                     public void onShowResolutions(int index) {
-                        if (index >= 0 && index < downloads.size()) {
-                            showResolutionChooser(
-                                    context,
-                                    downloads.get(index),
-                                    postContext,
-                                    username,
-                                    index,
-                                    downloads.size()
-                            );
+                        DownloadItem item = itemAtOrNull(downloads, index);
+                        if (item != null) {
+                            showResolutionChooser(context, item, postContext, username, index, downloads.size());
                         }
                     }
 
                     @Override
                     public void onShareItem(int index) {
-                        if (index >= 0 && index < downloads.size()) {
-                            DownloadItem item = downloads.get(index);
-                            DownloadItem chosen = autoSelectedOption(item);
+                        DownloadItem item = itemAtOrNull(downloads, index);
+                        if (item != null) {
                             MediaDirectSharer.shareItems(
                                     context,
-                                    Collections.singletonList(chosen != null ? chosen : item),
+                                    Collections.singletonList(pickPreferredOrRaw(item)),
                                     postContext,
                                     username
                             );
@@ -1109,10 +1081,9 @@ public final class InlineDownloadButton {
                         if (indices == null || indices.isEmpty()) return;
                         List<DownloadItem> selected = new ArrayList<>(indices.size());
                         for (int idx : indices) {
-                            if (idx >= 0 && idx < downloads.size()) {
-                                DownloadItem item = downloads.get(idx);
-                                DownloadItem chosen = autoSelectedOption(item);
-                                selected.add(chosen != null ? chosen : item);
+                            DownloadItem item = itemAtOrNull(downloads, idx);
+                            if (item != null) {
+                                selected.add(pickPreferredOrRaw(item));
                             }
                         }
                         if (!selected.isEmpty()) {
@@ -1122,10 +1093,8 @@ public final class InlineDownloadButton {
 
                     @Override
                     public void onOpenExternal(int index) {
-                        String mediaUrl = (index >= 0 && index < downloads.size())
-                                ? downloads.get(index).url
-                                : null;
-                        ExternalDownloaderRouter.open(context, postContext, mediaUrl, username);
+                        DownloadItem item = itemAtOrNull(downloads, index);
+                        ExternalDownloaderRouter.open(context, postContext, item != null ? item.url : null, username);
                     }
 
                     @Override
@@ -1135,6 +1104,10 @@ public final class InlineDownloadButton {
                     }
                 }
         );
+    }
+
+    private static DownloadItem itemAtOrNull(List<DownloadItem> downloads, int index) {
+        return (index >= 0 && index < downloads.size()) ? downloads.get(index) : null;
     }
 
     private static void showResolutionChooser(
@@ -1166,6 +1139,11 @@ public final class InlineDownloadButton {
      * shown. Photos use the exact twimg size tiers; videos and GIFs use a best-effort variant
      * policy since the model has no per-variant resolution field.
      */
+    private static DownloadItem pickPreferredOrRaw(DownloadItem item) {
+        DownloadItem chosen = autoSelectedOption(item);
+        return chosen != null ? chosen : item;
+    }
+
     private static DownloadItem autoSelectedOption(DownloadItem item) {
         if (item == null || item.resolutionOptions.size() <= 1) return null;
 
@@ -1277,8 +1255,7 @@ public final class InlineDownloadButton {
             String username
     ) {
         if (indices == null || indices.isEmpty()) return;
-        Context applicationContext = context.getApplicationContext();
-        Context safeContext = applicationContext != null ? applicationContext : context;
+        Context safeContext = safeAppContext(context);
         List<DownloadItem> items = new ArrayList<>(downloads);
         List<Integer> selectedIndices = new ArrayList<>(indices);
         // Name resolution and document creation hit the provider per item; keep off the tap path.
@@ -1296,11 +1273,9 @@ public final class InlineDownloadButton {
             BatchResult result = new BatchResult();
             for (int index : selectedIndices) {
                 if (index < 0 || index >= items.size()) continue;
-                DownloadItem chosen = autoSelectedOption(items.get(index));
-                if (chosen == null) chosen = items.get(index);
                 result.add(enqueueDownload(
                         safeContext,
-                        chosen,
+                        pickPreferredOrRaw(items.get(index)),
                         postContext,
                         username,
                         index,
@@ -1344,8 +1319,7 @@ public final class InlineDownloadButton {
             int mediaCount,
             boolean explicitResolution
     ) {
-        Context applicationContext = context.getApplicationContext();
-        Context safeContext = applicationContext != null ? applicationContext : context;
+        Context safeContext = safeAppContext(context);
         // Document creation does provider IPC; keep off the tap handler.
         CLICK_EXECUTOR.execute(() -> {
             final EnqueueState state;
@@ -1609,38 +1583,27 @@ public final class InlineDownloadButton {
         /** Selectable sizes/variants for this media; empty when there is nothing to choose. */
         final List<DownloadItem> resolutionOptions;
 
-        DownloadItem(String url, String extension, String mimeType, String label) {
-            this(url, extension, mimeType, label, null, null);
-        }
-
-        DownloadItem(
-                String url,
-                String extension,
-                String mimeType,
-                String label,
-                String thumbnailUrl
-        ) {
-            this(url, extension, mimeType, label, thumbnailUrl, thumbnailUrl);
-        }
-
-        DownloadItem(
+        static DownloadItem option(
                 String url,
                 String extension,
                 String mimeType,
                 String label,
                 String thumbnailUrl,
-                String thumbnailCacheUrl
+                String thumbnailCacheUrl,
+                String resolution,
+                String detail,
+                String qualityKey
         ) {
-            this(
+            return new DownloadItem(
                     url,
                     extension,
                     mimeType,
                     label,
                     thumbnailUrl,
                     thumbnailCacheUrl,
-                    null,
-                    null,
-                    null,
+                    resolution,
+                    detail,
+                    qualityKey,
                     java.util.Collections.emptyList()
             );
         }

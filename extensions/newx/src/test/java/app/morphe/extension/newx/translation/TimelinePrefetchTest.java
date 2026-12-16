@@ -138,7 +138,7 @@ public final class TimelinePrefetchTest {
     }
 
     @Test
-    public void prefetchChunksLargeRemainingGroupAtEightAndUpdatesWaitingTimelineState() {
+    public void prefetchChunksLargeRemainingGroupAtTwelveAndUpdatesWaitingTimelineState() {
         List<Object> createdInitialValues = new ArrayList<>();
         PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(createdInitialValues);
         PostTranslator.availableBuilderForTest = (text, post, polls) -> "AVAIL:" + text;
@@ -166,8 +166,8 @@ public final class TimelinePrefetchTest {
         for (int i = 2; i <= 5; i++) {
             posts.add(new PostTranslator.PrefetchPostInput("p" + i, "優先" + i, "ja", Collections.emptyList()));
         }
-        // 10 remaining "es" posts -> must chunk into 8 + 2.
-        for (int i = 6; i <= 15; i++) {
+        // 14 remaining "es" posts -> must chunk into 12 + 2.
+        for (int i = 6; i <= 19; i++) {
             posts.add(new PostTranslator.PrefetchPostInput(
                     "p" + i, "¿Qué opinas sobre esta nueva actualización número " + i + "?", "es", Collections.emptyList()
             ));
@@ -186,7 +186,7 @@ public final class TimelinePrefetchTest {
 
         assertEquals(3, batches.size());
         assertEquals(5, batches.get(0).texts.size());
-        assertEquals(8, batches.get(1).texts.size());
+        assertEquals(12, batches.get(1).texts.size());
         assertEquals("es", batches.get(1).sourceHint);
         assertEquals(2, batches.get(2).texts.size());
         assertEquals("es", batches.get(2).sourceHint);
@@ -263,10 +263,10 @@ public final class TimelinePrefetchTest {
         TranslationProvider stubGoogle = recordingBatchProvider("google", "Google", googleBatches);
         PostTranslator.googleProviderForTest = stubGoogle;
 
-        // 1. Test frame-boundary coalescing: 10 "ja" + 2 "es" enqueued in one frame -> 3 batches (8, 2, 2).
+        // 1. Test frame-boundary coalescing: 14 "ja" + 2 "es" enqueued in one frame -> 3 batches (12, 2, 2).
         List<Object> holders = new ArrayList<>();
         List<String> keys = new ArrayList<>();
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 14; i++) {
             String key = "k-ja-" + i;
             Object holder = PostTranslator.createComposeStateValue(null);
             holders.add(holder);
@@ -313,7 +313,7 @@ public final class TimelinePrefetchTest {
                 googleBatches.get(2).texts.size()
         );
         Collections.sort(sizes);
-        assertEquals(Arrays.asList(2, 2, 8), sizes);
+        assertEquals(Arrays.asList(2, 2, 12), sizes);
         for (Object holder : holders) {
             Object val = PostTranslator.readComposeStateValue(holder);
             assertNotNull(val);

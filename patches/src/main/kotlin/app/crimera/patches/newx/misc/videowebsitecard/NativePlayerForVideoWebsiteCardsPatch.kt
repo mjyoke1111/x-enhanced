@@ -11,7 +11,6 @@ import app.crimera.bytecode.insertHook
 import app.crimera.patches.common.isAssignableTo
 import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.requireExactlyOne
-import app.crimera.patches.common.scopedMatchAllOrNull
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.models.fieldForToStringLabel
 import app.crimera.patches.newx.models.patchBridge
@@ -30,6 +29,8 @@ import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.p0Register
+import app.morphe.util.collectExactStringMask
+import app.morphe.util.matchAllInClasses
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -43,6 +44,29 @@ private const val HELPER_CLASS = "Lapp/morphe/extension/newx/misc/VideoWebsiteCa
 private const val STRING_DESC = "Ljava/lang/String;"
 private const val OBJECT_DESC = "Ljava/lang/Object;"
 private const val LIST_DESC = "Ljava/util/List;"
+
+private val MODEL_TO_STRING_ANCHORS = arrayOf(
+    "CanonicalPost(id=",
+    "LegacyCard(cardPlatform=",
+    "CardBinding(key=",
+    "UnifiedCardValue(rawJson=",
+    "MediaComponent(media=",
+    "Video(mediaVideo=",
+    "MediaContentVideo(mediaId=",
+    "MediaEntity(id=",
+    ", displayUrl=",
+    ", expandedUrl=",
+    ", url=",
+)
+
+private const val BIT_CANONICAL_POST = 1 shl 0
+private const val BIT_LEGACY_CARD = 1 shl 1
+private const val BIT_CARD_BINDING = 1 shl 2
+private const val BIT_UNIFIED_CARD_VALUE = 1 shl 3
+private const val BIT_MEDIA_COMPONENT = 1 shl 4
+private const val BIT_UNIFIED_CARD_VIDEO = 1 shl 5
+private const val BIT_MEDIA_CONTENT_VIDEO = 1 shl 6
+private const val MASK_MEDIA_ENTITY = (1 shl 7) or (1 shl 8) or (1 shl 9) or (1 shl 10)
 
 private object CanonicalPostToStringFingerprint : Fingerprint(
     definingClass = "Lcom/x/models/",
@@ -142,10 +166,67 @@ val nativePlayerForVideoWebsiteCardsPatch =
         )
 
         execute {
+            // Single-pass DEX scan collecting all com/x/models toString buckets and concrete toString subclasses.
+            val canonicalPostBucket = ArrayList<ClassDef>(4)
+            val legacyCardBucket = ArrayList<ClassDef>(4)
+            val cardBindingBucket = ArrayList<ClassDef>(4)
+            val unifiedValueBucket = ArrayList<ClassDef>(4)
+            val mediaComponentBucket = ArrayList<ClassDef>(4)
+            val unifiedVideoBucket = ArrayList<ClassDef>(4)
+            val mediaContentVideoBucket = ArrayList<ClassDef>(4)
+            val mediaEntityClasses = mutableListOf<Pair<ClassDef, Method>>()
+            val concreteToStringBySuper = HashMap<String, MutableList<ClassDef>>()
+
+            classDefForEach { cls ->
+                val toStringList = cls.methods.filter {
+                    it.name == "toString" && it.parameterTypes.isEmpty() && it.returnType == STRING_DESC
+                }
+                if (toStringList.isEmpty()) return@classDefForEach
+
+                val superclass = cls.superclass
+                if (!AccessFlags.ABSTRACT.isSet(cls.accessFlags) &&
+                    superclass != null &&
+                    superclass != OBJECT_DESC &&
+                    superclass != "Ljava/lang/Enum;"
+                ) {
+                    concreteToStringBySuper.getOrPut(superclass, ::ArrayList).add(cls)
+                }
+
+                val classType = cls.type
+                if (!classType.startsWith("Lcom/x/models/")) return@classDefForEach
+
+                var combinedMask = 0
+                for (method in toStringList) {
+                    combinedMask = combinedMask or method.collectExactStringMask(MODEL_TO_STRING_ANCHORS)
+                }
+                if (combinedMask == 0) return@classDefForEach
+
+                if ((combinedMask and BIT_CANONICAL_POST) != 0) canonicalPostBucket.add(cls)
+                if ((combinedMask and BIT_MEDIA_CONTENT_VIDEO) != 0) mediaContentVideoBucket.add(cls)
+                if (classType.startsWith("Lcom/x/models/cards/")) {
+                    if ((combinedMask and BIT_LEGACY_CARD) != 0) legacyCardBucket.add(cls)
+                    if ((combinedMask and BIT_CARD_BINDING) != 0) cardBindingBucket.add(cls)
+                    if ((combinedMask and BIT_UNIFIED_CARD_VALUE) != 0) unifiedValueBucket.add(cls)
+                    if (classType.startsWith("Lcom/x/models/cards/unified/")) {
+                        if ((combinedMask and BIT_MEDIA_COMPONENT) != 0) mediaComponentBucket.add(cls)
+                        if ((combinedMask and BIT_UNIFIED_CARD_VIDEO) != 0) unifiedVideoBucket.add(cls)
+                    }
+                }
+                if ((combinedMask and MASK_MEDIA_ENTITY) == MASK_MEDIA_ENTITY) {
+                    val toString = requireAtMostOne(
+                        "NewX MediaEntity candidate toString in $classType",
+                        toStringList,
+                    )
+                    if (toString != null && (toString.collectExactStringMask(MODEL_TO_STRING_ANCHORS) and MASK_MEDIA_ENTITY) == MASK_MEDIA_ENTITY) {
+                        mediaEntityClasses += cls to toString
+                    }
+                }
+            }
+
             // 1. Resolve CanonicalPost fields semantically.
             val postMatch = requireExactlyOne(
                 "NewX CanonicalPost toString",
-                CanonicalPostToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                CanonicalPostToStringFingerprint.matchAllInClasses(canonicalPostBucket),
             )
             val postClass = mutableClassDefBy(postMatch.originalClassDef.type)
             val postIdField = postMatch.fieldForToStringLabel("CanonicalPost(id=")
@@ -160,7 +241,7 @@ val nativePlayerForVideoWebsiteCardsPatch =
 
             val legacyCardMatch = requireExactlyOne(
                 "NewX LegacyCard toString",
-                LegacyCardToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                LegacyCardToStringFingerprint.matchAllInClasses(legacyCardBucket),
             )
             val legacyCardType = legacyCardMatch.originalClassDef.type
             val legacyCardField = requireExactlyOne(
@@ -173,14 +254,14 @@ val nativePlayerForVideoWebsiteCardsPatch =
             // 2. Resolve CardBinding & UnifiedCardValue fields.
             val cardBindingMatch = requireExactlyOne(
                 "NewX CardBinding toString",
-                CardBindingToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                CardBindingToStringFingerprint.matchAllInClasses(cardBindingBucket),
             )
             val bindingKeyField = cardBindingMatch.fieldForToStringLabel("CardBinding(key=")
             val bindingValueField = cardBindingMatch.fieldForToStringLabel(", value=")
 
             val unifiedValueMatch = requireExactlyOne(
                 "NewX UnifiedCardValue toString",
-                UnifiedCardValueToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                UnifiedCardValueToStringFingerprint.matchAllInClasses(unifiedValueBucket),
             )
             val unifiedCardValueField = unifiedValueMatch.fieldForToStringLabel(", value=")
             val unifiedCardTypeNameField = resolveFirstFieldOfTypeAfterLabel(
@@ -193,24 +274,27 @@ val nativePlayerForVideoWebsiteCardsPatch =
             // 3. Resolve UnifiedCardData (concrete subclass of UnifiedCardValue.value whose toString()
             //    delegates to an abstract layout class with a single abstract List-returning method).
             val (unifiedCardDataClass, layoutField, layoutComponentsMethod) =
-                resolveUnifiedCardDataLayout(unifiedCardValueField.type)
+                resolveUnifiedCardDataLayout(
+                    unifiedCardValueField.type,
+                    concreteToStringBySuper[unifiedCardValueField.type].orEmpty(),
+                )
 
             // 4. Resolve MediaComponent, UnifiedCardVideo, and MediaContentVideo.
             val mediaComponentMatch = requireExactlyOne(
                 "NewX MediaComponent toString",
-                MediaComponentToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                MediaComponentToStringFingerprint.matchAllInClasses(mediaComponentBucket),
             )
             val mediaComponentMediaField = mediaComponentMatch.fieldForToStringLabel("MediaComponent(media=")
 
             val unifiedVideoMatch = requireExactlyOne(
                 "NewX UnifiedCard Video toString",
-                UnifiedCardVideoToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                UnifiedCardVideoToStringFingerprint.matchAllInClasses(unifiedVideoBucket),
             )
             val unifiedVideoMediaField = unifiedVideoMatch.fieldForToStringLabel("Video(mediaVideo=")
 
             val mediaContentVideoMatch = requireExactlyOne(
                 "NewX MediaContentVideo toString",
-                MediaContentVideoToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
+                MediaContentVideoToStringFingerprint.matchAllInClasses(mediaContentVideoBucket),
             )
             val sourcePostIdField = mediaContentVideoMatch.fieldForToStringLabel(", sourcePostIdentifier=")
             val videoMediaIdField = resolveFirstFieldOfTypeAfterLabel(
@@ -235,31 +319,6 @@ val nativePlayerForVideoWebsiteCardsPatch =
                 LIST_DESC,
             )
 
-            val mediaEntityClasses = mutableListOf<Pair<ClassDef, Method>>()
-            classDefForEach { cls ->
-                if (!cls.type.startsWith("Lcom/x/models/")) return@classDefForEach
-                val toString = requireAtMostOne(
-                    "NewX MediaEntity candidate toString in ${cls.type}",
-                    cls.methods.filter {
-                        it.name == "toString" && it.parameterTypes.isEmpty() && it.returnType == STRING_DESC
-                    },
-                ) ?: return@classDefForEach
-                val insns = toString.implementation?.instructions ?: return@classDefForEach
-                val strings = HashSet<String>()
-                for (insn in insns) {
-                    if (insn.opcode == Opcode.CONST_STRING || insn.opcode == Opcode.CONST_STRING_JUMBO) {
-                        insn.getReference<StringReference>()?.string?.let(strings::add)
-                    }
-                }
-                if (
-                    "MediaEntity(id=" in strings &&
-                    ", displayUrl=" in strings &&
-                    ", expandedUrl=" in strings &&
-                    ", url=" in strings
-                ) {
-                    mediaEntityClasses += cls to toString
-                }
-            }
             val (mediaEntityClass, mediaEntityToString) = requireExactlyOne(
                 "NewX MediaEntity toString",
                 mediaEntityClasses,
@@ -417,19 +476,20 @@ private data class UnifiedCardLayoutResolution(
 
 private fun resolveUnifiedCardDataLayout(
     baseType: String,
+    subclassCandidates: List<ClassDef>,
 ): UnifiedCardLayoutResolution {
     val matches = mutableListOf<UnifiedCardLayoutResolution>()
-    classDefForEach { cls ->
+    for (cls in subclassCandidates) {
         if (cls.superclass != baseType || AccessFlags.ABSTRACT.isSet(cls.accessFlags)) {
-            return@classDefForEach
+            continue
         }
         val toString = requireAtMostOne(
             "NewX UnifiedCardData toString in ${cls.type}",
             cls.methods.filter {
                 it.name == "toString" && it.parameterTypes.isEmpty() && it.returnType == STRING_DESC
             },
-        ) ?: return@classDefForEach
-        val insns = toString.implementation?.instructions?.toList() ?: return@classDefForEach
+        ) ?: continue
+        val insns = toString.implementation?.instructions?.toList() ?: continue
         // Look for: iget-object p0, p0, layoutField ; invoke-virtual ..., Object->toString() ; move-result-object ; return-object
         var layoutField: FieldReference? = null
         for (insn in insns) {
@@ -440,18 +500,18 @@ private fun resolveUnifiedCardDataLayout(
                 break
             }
         }
-        val resolvedLayoutField = layoutField ?: return@classDefForEach
+        val resolvedLayoutField = layoutField ?: continue
 
-        val layoutClass = classDefByOrNull(resolvedLayoutField.type) ?: return@classDefForEach
+        val layoutClass = classDefByOrNull(resolvedLayoutField.type) ?: continue
         if (!AccessFlags.ABSTRACT.isSet(layoutClass.accessFlags)) {
-            return@classDefForEach
+            continue
         }
         val listMethods = layoutClass.methods.filter { method ->
             AccessFlags.ABSTRACT.isSet(method.accessFlags) &&
                 method.parameterTypes.isEmpty() &&
                 isAssignableTo(method.returnType, LIST_DESC)
         }
-        if (listMethods.size != 1) return@classDefForEach
+        if (listMethods.size != 1) continue
         val componentsMethod = requireExactlyOne(
             "NewX UnifiedCardLayout components method in ${layoutClass.type}",
             listMethods,

@@ -6,6 +6,9 @@ import app.crimera.patches.newx.models.fieldForBooleanToStringLabel
 import app.crimera.patches.newx.models.fieldForToStringLabel
 import app.crimera.patches.newx.models.newXPostModelResolutionPatch
 import app.crimera.patches.newx.models.newXTimelineModelAdapterPatch
+import app.crimera.patches.newx.models.patchBridge
+import app.crimera.patches.newx.models.readModelAccessor
+import app.crimera.patches.newx.models.requireBridge
 import app.crimera.patches.newx.models.requirePublicFields
 import app.crimera.patches.newx.models.requireSingle
 import app.crimera.patches.newx.models.resolveFieldAccessor
@@ -14,12 +17,12 @@ import app.crimera.patches.newx.models.resolvedNewXTimelineModels
 import app.crimera.patches.newx.utils.Constants.TIMELINE_FILTER_DESCRIPTOR
 import app.crimera.bytecode.Block
 import app.crimera.bytecode.Target
-import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
+import app.crimera.patches.common.destinationRegisterOrNull
+import app.crimera.patches.common.parameterDescriptors
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.scopedMatchAllOrNull
-import app.crimera.patches.common.destinationRegisterOrNull
 import app.crimera.patches.common.valueReachesRegister
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.patch.PatchException
@@ -27,6 +30,7 @@ import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.util.cloneMutable
 import app.morphe.patcher.util.getReference
@@ -36,6 +40,7 @@ import app.morphe.patcher.util.registersUsed
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
@@ -69,6 +74,7 @@ private const val POST_AUTHOR_ID_BRIDGE = "getPostAuthorId"
 private const val EFFECTIVE_CANONICAL_POST_BRIDGE = "getEffectiveCanonicalPost"
 private const val WRAPPER_CANONICAL_POST_BRIDGE = "getWrapperCanonicalPost"
 private const val QUOTED_CANONICAL_POST_BRIDGE = "getQuotedCanonicalPost"
+private const val NESTED_QUOTED_CANONICAL_POST_BRIDGE = "getNestedQuotedCanonicalPost"
 private const val CANONICAL_POST_TEXT_BRIDGE = "getCanonicalPostText"
 private const val CANONICAL_POST_AUTHOR_SCREEN_NAME_BRIDGE = "getCanonicalPostAuthorScreenName"
 private const val CANONICAL_POST_AUTHOR_NAME_BRIDGE = "getCanonicalPostAuthorName"
@@ -110,6 +116,9 @@ private const val WRAPPER_NULL_LABEL = "piko_newx_wrapper_null"
 private const val QUOTED_CHECK_DIRECT_LABEL = "piko_newx_quoted_check_direct"
 private const val QUOTED_CHECK_TYPE_LABEL = "piko_newx_quoted_check_type"
 private const val QUOTED_NULL_LABEL = "piko_newx_quoted_null"
+private const val NESTED_QUOTED_CHECK_DIRECT_LABEL = "piko_newx_nested_quoted_check_direct"
+private const val NESTED_QUOTED_CHECK_TYPE_LABEL = "piko_newx_nested_quoted_check_type"
+private const val NESTED_QUOTED_NULL_LABEL = "piko_newx_nested_quoted_null"
 private const val TEXT_FALLBACK_CANONICAL_LABEL = "piko_newx_text_fallback_canonical"
 private const val TEXT_NULL_LABEL = "piko_newx_text_null"
 private const val POST_TEXT_FALLBACK_LABEL = "piko_newx_post_text_fallback"
@@ -134,117 +143,47 @@ private val IGET_OPCODES =
         Opcode.IGET_SHORT,
     )
 
-private object ContextualPostToStringFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
+private fun toStringFingerprint(
+    definingClass: String,
+    vararg markers: String,
+    superclass: String? = null,
+) = Fingerprint(
+    superclass = superclass,
+    definingClass = definingClass,
     name = "toString",
     returnType = STRING_DESCRIPTOR,
     parameters = emptyList(),
-    filters = listOf(string("ContextualPost(canonicalPost="), string(", quotedPost=")),
+    filters = markers.map(::string),
 )
 
-private object RepostedPostToStringFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("RePostedPost(canonicalPost="), string(", quotedPost=")),
-)
-
-private object CanonicalPostModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("CanonicalPost(id=")),
-)
-
-private object NotePostContentModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("NotePost(postEntityList=")),
-)
-
-private object PostEntityListModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/text/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("PostEntityList(mentions=")),
-)
-
-private object MentionEntityModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/text/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("MentionEntity(userId=")),
-)
-
-private object UrlEntityTextModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/text/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("UrlEntity(displayUrl=")),
-)
-
-private object HashtagEntityModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/text/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("HashtagEntity(text=")),
-)
-
-private object MediaContentImageModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("MediaContentImage(mediaId=")),
-)
-
-private object MediaContentVideoModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("MediaContentVideo(mediaId=")),
-)
-
-private object MediaContentGifModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("MediaContentGif(mediaId=")),
-)
-
-private object MinimalUserModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("MinimalUser(id=")),
-)
-
-private object FriendshipModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("Friendship(isFollowedByMe=")),
-)
-
-private object UrtTimelinePostToStringFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/timelines/items/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("UrtTimelinePost(postResult=")),
-)
+private val ContextualPostToStringFingerprint =
+    toStringFingerprint("Lcom/x/models/", "ContextualPost(canonicalPost=", ", quotedPost=")
+private val RepostedPostToStringFingerprint =
+    toStringFingerprint("Lcom/x/models/", "RePostedPost(canonicalPost=", ", quotedPost=")
+private val CanonicalPostModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "CanonicalPost(id=")
+private val NotePostContentModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "NotePost(postEntityList=")
+private val PostEntityListModelFingerprint =
+    toStringFingerprint("Lcom/x/models/text/", "PostEntityList(mentions=")
+private val MentionEntityModelFingerprint =
+    toStringFingerprint("Lcom/x/models/text/", "MentionEntity(userId=")
+private val UrlEntityTextModelFingerprint =
+    toStringFingerprint("Lcom/x/models/text/", "UrlEntity(displayUrl=")
+private val HashtagEntityModelFingerprint =
+    toStringFingerprint("Lcom/x/models/text/", "HashtagEntity(text=")
+private val MediaContentImageModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "MediaContentImage(mediaId=")
+private val MediaContentVideoModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "MediaContentVideo(mediaId=")
+private val MediaContentGifModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "MediaContentGif(mediaId=")
+private val MinimalUserModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "MinimalUser(id=")
+private val FriendshipModelFingerprint =
+    toStringFingerprint("Lcom/x/models/", "Friendship(isFollowedByMe=")
+private val UrtTimelinePostToStringFingerprint =
+    toStringFingerprint("Lcom/x/models/timelines/items/", "UrtTimelinePost(postResult=")
 
 private val SOCIAL_PROOF_TO_STRING_MARKERS =
     listOf(
@@ -323,13 +262,40 @@ internal val newXTimelineTextModelAdapterPatch =
         }
     }
 
+private fun Fingerprint.matchAtMostOne(label: String): app.morphe.patcher.Match? =
+    requireAtMostOne(label, scopedMatchAllOrNull().orEmpty())
+
+private fun MutableClass.requirePublicClass(semanticName: String): MutableClass {
+    if (!AccessFlags.PUBLIC.isSet(accessFlags)) {
+        throw PatchException("NewX $semanticName class is not public: $type")
+    }
+    return this
+}
+
+private fun ClassDef.hasPublicField(field: FieldReference): Boolean =
+    requireAtMostOne(
+        "$type ${field.name} field declaration",
+        fields.filter { it.toString() == field.toString() },
+    )?.let { AccessFlags.PUBLIC.isSet(it.accessFlags) } == true
+
+private fun Method.resolveOptionalModelAccessor(
+    label: String,
+    ownerClass: MutableClass,
+    semanticName: String,
+): ModelFieldAccessor? =
+    (fieldForToStringLabelViaBuilderHelper(label, ::classDefByOrNull)
+        ?: runCatching { fieldForToStringLabel(label) }.getOrNull())
+        ?.takeIf { it.type.startsWith("L") }
+        ?.let { field -> runCatching { ownerClass.resolveFieldAccessor(field, semanticName) }.getOrNull() }
+
 private fun resolvePostTextModels(
     postDescriptor: String,
     postResultField: FieldReference,
     postModels: ResolvedNewXPostModels,
 ): ResolvedPostTextModels {
-    val postClass = mutableClassDefBy(postDescriptor)
-    val contextualPostClass = mutableClassDefBy(postModels.contextualPostDescriptor)
+    val postClass = mutableClassDefBy(postDescriptor).requirePublicClass("timeline post")
+    val contextualPostClass =
+        mutableClassDefBy(postModels.contextualPostDescriptor).requirePublicClass("contextual post")
     val contextualCanonicalPostAccessor =
         contextualPostClass.resolveFieldAccessor(
             postModels.contextualCanonicalPostField,
@@ -346,7 +312,7 @@ private fun resolvePostTextModels(
         contextualPostClass.resolveFieldAccessor(contextualQuotedPostField, "contextual quoted post")
 
     val repostedPostDescriptor = postModels.contextualRepostedPostField.type
-    val repostedPostClass = mutableClassDefBy(repostedPostDescriptor)
+    val repostedPostClass = mutableClassDefBy(repostedPostDescriptor).requirePublicClass("reposted post")
     val repostedCanonicalPostAccessor =
         repostedPostClass.resolveFieldAccessor(
             postModels.repostedCanonicalPostField,
@@ -359,11 +325,7 @@ private fun resolvePostTextModels(
 
     postClass.requirePublicFields(listOf(postResultField))
 
-    val timelinePostToString =
-        requireAtMostOne(
-            "NewX URT timeline post toString",
-            UrtTimelinePostToStringFingerprint.scopedMatchAllOrNull().orEmpty(),
-        )
+    val timelinePostToString = UrtTimelinePostToStringFingerprint.matchAtMostOne("NewX URT timeline post toString")
     val postSocialContextField =
         timelinePostToString?.let { runCatching { it.fieldForToStringLabel(", socialContext=") }.getOrNull() }
     val postSocialContextAccessor =
@@ -371,27 +333,15 @@ private fun resolvePostTextModels(
             runCatching { postClass.resolveFieldAccessor(it, "timeline post social context") }.getOrNull()
         }
     val socialProofSubclasses =
-        if (postSocialContextField != null) {
-            val baseType = postSocialContextField.type
+        postSocialContextField?.type?.let { baseType ->
             SOCIAL_PROOF_TO_STRING_MARKERS.mapNotNull { marker ->
-                requireAtMostOne(
-                    "NewX social-proof context $marker",
-                    Fingerprint(
-                        superclass = baseType,
-                        definingClass = "Lcom/x/models/",
-                        name = "toString",
-                        returnType = STRING_DESCRIPTOR,
-                        parameters = emptyList(),
-                        filters = listOf(string(marker)),
-                    ).scopedMatchAllOrNull().orEmpty(),
-                )?.originalClassDef?.type
+                toStringFingerprint("Lcom/x/models/", marker, superclass = baseType)
+                    .matchAtMostOne("NewX social-proof context $marker")
+                    ?.originalClassDef?.type
             }
-        } else {
-            emptyList()
-        }
+        }.orEmpty()
 
-    val canonicalPostMatch =
-        CanonicalPostModelFingerprint.requireSingle("canonical post model")
+    val canonicalPostMatch = CanonicalPostModelFingerprint.requireSingle("canonical post model")
     val canonicalPostDescriptor = canonicalPostMatch.originalClassDef.type
     if (canonicalPostDescriptor != postModels.canonicalPostDescriptor) {
         throw PatchException(
@@ -405,7 +355,7 @@ private fun resolvePostTextModels(
     val authorField = canonicalPostMatch.fieldForToStringLabel(", author=")
     val repliedPostIdField = canonicalPostMatch.fieldForToStringLabel(", repliedPostId=")
     repliedPostIdField.requireType(LONG_OBJECT_DESCRIPTOR, "canonical-post replied-post ID")
-    val canonicalPostClass = mutableClassDefBy(canonicalPostDescriptor)
+    val canonicalPostClass = mutableClassDefBy(canonicalPostDescriptor).requirePublicClass("canonical post")
     canonicalPostClass.requirePublicFields(
         listOf(canonicalTextField, entityListField, authorField, repliedPostIdField),
     )
@@ -416,13 +366,7 @@ private fun resolvePostTextModels(
     var noteTweetResultField: FieldReference? = null
     var noteContentDescriptor: String? = null
     var noteContentTextField: FieldReference? = null
-    if (notePostField != null && AccessFlags.PUBLIC.isSet(
-            requireAtMostOne(
-                "canonicalPost notePost field declaration",
-                canonicalPostClass.fields.filter { it.toString() == notePostField.toString() },
-            )?.accessFlags ?: 0,
-        )
-    ) {
+    if (notePostField != null && canonicalPostClass.hasPublicField(notePostField)) {
         val notePostClass = classDefByOrNull(notePostField.type)
         val notePostToString =
             notePostClass?.let { klass ->
@@ -433,11 +377,7 @@ private fun resolvePostTextModels(
             }
         val resolvedResultField =
             notePostToString?.let { runCatching { it.fieldForToStringLabel(", noteTweetResult=") }.getOrNull() }
-        val noteContentMatch =
-            requireAtMostOne(
-                "NewX NotePost content model",
-                NotePostContentModelFingerprint.scopedMatchAllOrNull().orEmpty(),
-            )
+        val noteContentMatch = NotePostContentModelFingerprint.matchAtMostOne("NewX NotePost content model")
         val resolvedContentTextField =
             noteContentMatch?.originalClassDef?.let { contentClass ->
                 requireAtMostOne(
@@ -445,74 +385,39 @@ private fun resolvePostTextModels(
                     contentClass.instanceFields.filter { it.type == STRING_DESCRIPTOR },
                 )
             }
-        if (resolvedResultField != null && noteContentMatch != null && resolvedContentTextField != null) {
-            val resultPublic =
-                requireAtMostOne(
-                    "NotePost result field declaration",
-                    notePostClass.fields.filter { it.toString() == resolvedResultField.toString() },
-                )?.let { AccessFlags.PUBLIC.isSet(it.accessFlags) } == true
-            val textPublic = AccessFlags.PUBLIC.isSet(resolvedContentTextField.accessFlags)
-            if (resultPublic && textPublic) {
-                notePostDescriptor = notePostField.type
-                noteTweetResultField = resolvedResultField
-                noteContentDescriptor = noteContentMatch.originalClassDef.type
-                noteContentTextField = resolvedContentTextField
-            }
+        if (resolvedResultField != null && noteContentMatch != null && resolvedContentTextField != null &&
+            notePostClass.hasPublicField(resolvedResultField) &&
+            AccessFlags.PUBLIC.isSet(resolvedContentTextField.accessFlags)
+        ) {
+            notePostDescriptor = notePostField.type
+            noteTweetResultField = resolvedResultField
+            noteContentDescriptor = noteContentMatch.originalClassDef.type
+            noteContentTextField = resolvedContentTextField
         }
     }
 
+    val canonicalPostToString = canonicalPostMatch.originalMethod
     val canonicalMediaAccessor =
-        (canonicalPostMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(", media=", ::classDefByOrNull)
-            ?: runCatching { canonicalPostMatch.fieldForToStringLabel(", media=") }.getOrNull())
-            ?.takeIf { it.type.startsWith("L") }
-            ?.let { field ->
-                runCatching {
-                    canonicalPostClass.resolveFieldAccessor(field, "canonical-post media")
-                }.getOrNull()
-            }
+        canonicalPostToString.resolveOptionalModelAccessor(", media=", canonicalPostClass, "canonical-post media")
     val mediaImageDescriptor =
-        requireAtMostOne(
-            "NewX media image model",
-            MediaContentImageModelFingerprint.scopedMatchAllOrNull().orEmpty(),
-        )?.originalClassDef?.type
+        MediaContentImageModelFingerprint.matchAtMostOne("NewX media image model")?.originalClassDef?.type
     val mediaVideoDescriptor =
-        requireAtMostOne(
-            "NewX media video model",
-            MediaContentVideoModelFingerprint.scopedMatchAllOrNull().orEmpty(),
-        )?.originalClassDef?.type
+        MediaContentVideoModelFingerprint.matchAtMostOne("NewX media video model")?.originalClassDef?.type
     val mediaGifDescriptor =
-        requireAtMostOne(
-            "NewX media GIF model",
-            MediaContentGifModelFingerprint.scopedMatchAllOrNull().orEmpty(),
-        )?.originalClassDef?.type
+        MediaContentGifModelFingerprint.matchAtMostOne("NewX media GIF model")?.originalClassDef?.type
     val canonicalLegacyCardAccessor =
-        (canonicalPostMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(", legacyCard=", ::classDefByOrNull)
-            ?: runCatching { canonicalPostMatch.fieldForToStringLabel(", legacyCard=") }.getOrNull())
-            ?.takeIf { it.type.startsWith("L") }
-            ?.let { field ->
-                runCatching {
-                    canonicalPostClass.resolveFieldAccessor(field, "canonical-post legacy card")
-                }.getOrNull()
-            }
+        canonicalPostToString.resolveOptionalModelAccessor(", legacyCard=", canonicalPostClass, "canonical-post legacy card")
     val canonicalLangAccessor =
-        (canonicalPostMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(", lang=", ::classDefByOrNull)
-            ?: runCatching { canonicalPostMatch.fieldForToStringLabel(", lang=") }.getOrNull())
-            ?.takeIf { it.type.startsWith("L") }
-            ?.let { field ->
-                runCatching {
-                    canonicalPostClass.resolveFieldAccessor(field, "canonical-post lang")
-                }.getOrNull()
-            }
+        canonicalPostToString.resolveOptionalModelAccessor(", lang=", canonicalPostClass, "canonical-post lang")
 
-    val entityListMatch =
-        PostEntityListModelFingerprint.requireSingle("post-entity-list model")
+    val entityListMatch = PostEntityListModelFingerprint.requireSingle("post-entity-list model")
     if (entityListMatch.originalClassDef.type != entityListField.type) {
         throw PatchException(
             "NewX canonical-post entity-list field does not point to the matched model: " +
                 "field=$entityListField, model=${entityListMatch.originalClassDef.type}",
         )
     }
-    val entityListFieldClass = mutableClassDefBy(entityListField.type)
+    val entityListFieldClass = mutableClassDefBy(entityListField.type).requirePublicClass("post-entity-list")
     val mentionsField =
         entityListMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(
             "PostEntityList(mentions=",
@@ -524,19 +429,9 @@ private fun resolvePostTextModels(
     val urlsField =
         (entityListMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(", urls=", ::classDefByOrNull)
             ?: runCatching { entityListMatch.fieldForToStringLabel(", urls=") }.getOrNull())
-            ?.takeIf { candidate ->
-                candidate.type == LIST_DESCRIPTOR &&
-                    requireAtMostOne(
-                        "PostEntityList urls field declaration",
-                        entityListFieldClass.fields.filter { it.toString() == candidate.toString() },
-                    )?.let { AccessFlags.PUBLIC.isSet(it.accessFlags) } == true
-            }
+            ?.takeIf { it.type == LIST_DESCRIPTOR && entityListFieldClass.hasPublicField(it) }
 
-    val urlEntityMatch =
-        requireAtMostOne(
-            "NewX URL entity model",
-            UrlEntityTextModelFingerprint.scopedMatchAllOrNull().orEmpty(),
-        )
+    val urlEntityMatch = UrlEntityTextModelFingerprint.matchAtMostOne("NewX URL entity model")
     var urlEntityDescriptor: String? = null
     var urlEntityExpandedUrlField: FieldReference? = null
     var urlEntityDisplayUrlField: FieldReference? = null
@@ -549,41 +444,23 @@ private fun resolvePostTextModels(
                 ?: runCatching { urlEntityMatch.fieldForToStringLabel("UrlEntity(displayUrl=") }.getOrNull()
         val urlClass = mutableClassDefBy(urlEntityMatch.originalClassDef.type)
         if (candidateExpanded != null && candidateDisplay != null &&
-            candidateExpanded.type == STRING_DESCRIPTOR && candidateDisplay.type == STRING_DESCRIPTOR
+            candidateExpanded.type == STRING_DESCRIPTOR && candidateDisplay.type == STRING_DESCRIPTOR &&
+            urlClass.hasPublicField(candidateExpanded) && urlClass.hasPublicField(candidateDisplay)
         ) {
-            val expPub =
-                requireAtMostOne(
-                    "UrlEntity expandedUrl field declaration",
-                    urlClass.fields.filter { it.toString() == candidateExpanded.toString() },
-                )?.let { AccessFlags.PUBLIC.isSet(it.accessFlags) } == true
-            val dispPub =
-                requireAtMostOne(
-                    "UrlEntity displayUrl field declaration",
-                    urlClass.fields.filter { it.toString() == candidateDisplay.toString() },
-                )?.let { AccessFlags.PUBLIC.isSet(it.accessFlags) } == true
-            if (expPub && dispPub) {
-                urlEntityDescriptor = urlEntityMatch.originalClassDef.type
-                urlEntityExpandedUrlField = candidateExpanded
-                urlEntityDisplayUrlField = candidateDisplay
-            }
+            urlEntityDescriptor = urlEntityMatch.originalClassDef.type
+            urlEntityExpandedUrlField = candidateExpanded
+            urlEntityDisplayUrlField = candidateDisplay
         }
     }
 
     val hashtagsAccessor =
-        (entityListMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(", hashtags=", ::classDefByOrNull)
-            ?: runCatching { entityListMatch.fieldForToStringLabel(", hashtags=") }.getOrNull())
-            ?.takeIf { it.type.startsWith("L") }
-            ?.let { field ->
-                runCatching {
-                    entityListFieldClass.resolveFieldAccessor(field, "post-entity-list hashtags")
-                }.getOrNull()
-            }
-
-    val hashtagEntityMatch =
-        requireAtMostOne(
-            "NewX hashtag entity model",
-            HashtagEntityModelFingerprint.scopedMatchAllOrNull().orEmpty(),
+        entityListMatch.originalMethod.resolveOptionalModelAccessor(
+            ", hashtags=",
+            entityListFieldClass,
+            "post-entity-list hashtags",
         )
+
+    val hashtagEntityMatch = HashtagEntityModelFingerprint.matchAtMostOne("NewX hashtag entity model")
     var hashtagEntityDescriptor: String? = null
     var hashtagEntityTextAccessor: ModelFieldAccessor? = null
     if (hashtagEntityMatch != null) {
@@ -619,9 +496,9 @@ private fun resolvePostTextModels(
     mentionStartIdxField.requireType(INTEGER_DESCRIPTOR, "mention start index")
     mentionEndIdxField.requireType(INTEGER_DESCRIPTOR, "mention end index")
     mentionScreenNameField.requireType(STRING_DESCRIPTOR, "mention screen name")
-    mutableClassDefBy(mentionDescriptor).requirePublicFields(
-        listOf(mentionStartIdxField, mentionEndIdxField, mentionScreenNameField),
-    )
+    mutableClassDefBy(mentionDescriptor)
+        .requirePublicClass("mention entity")
+        .requirePublicFields(listOf(mentionStartIdxField, mentionEndIdxField, mentionScreenNameField))
 
     val minimalUserMatch = MinimalUserModelFingerprint.requireSingle("minimal-user model")
     val authorScreenNameGetter =
@@ -656,11 +533,7 @@ private fun resolvePostTextModels(
     var authorFriendshipGetter: MethodReference? = null
     var friendshipDescriptor: String? = null
     var friendshipIsFollowedByMe: ModelFieldAccessor? = null
-    val friendshipMatch =
-        requireAtMostOne(
-            "NewX Friendship model",
-            FriendshipModelFingerprint.scopedMatchAllOrNull().orEmpty(),
-        )
+    val friendshipMatch = FriendshipModelFingerprint.matchAtMostOne("NewX Friendship model")
     if (friendshipMatch != null) {
         val candidateGetter =
             runCatching {
@@ -919,10 +792,10 @@ private fun List<Instruction>.formatterFieldValueReaches(
         val destination = if (instruction.opcode.setsRegister()) {
             (instruction as OneRegisterInstruction).registerA
         } else null
-        destination?.let { destination ->
-            aliases.remove(destination)
-            if (instruction.opcode.setsWideRegister()) aliases.remove(destination + 1)
-            if (sourceIsAlias) aliases.add(destination)
+        destination?.let { dest ->
+            aliases.remove(dest)
+            if (instruction.opcode.setsWideRegister()) aliases.remove(dest + 1)
+            if (sourceIsAlias) aliases.add(dest)
         }
     }
     return argumentRegister in aliases
@@ -972,21 +845,16 @@ private fun resolveAuthorFieldGetter(
         throw PatchException("Expected NewX minimal-user $semanticName field to be an object: $field")
     }
     val userClass = mutableClassDefBy(minimalUserMatch.originalClassDef.type)
-    val getterMatches = userClass.methods.filter { method ->
-        method.isDirectFieldGetter(field)
-    }
-    if (getterMatches.size != 1) {
-        throw PatchException(
-            "Expected one NewX minimal-user $semanticName accessor in $userClass, found " +
-                "${getterMatches.size}: ${getterMatches.joinToString()}",
-        )
-    }
-    val getter = getterMatches.single()
+    val getter = requireExactlyOne(
+        "NewX minimal-user $semanticName accessor in $userClass",
+        userClass.methods.filter { it.isDirectFieldGetter(field) },
+    )
     return resolveInterfaceMethod(
         descriptor = authorDescriptor,
         name = getter.name,
-        parameterTypes = getter.parameterTypes.map(CharSequence::toString),
-        returnType = getter.returnType,
+        parameterTypes = getter.parameterDescriptors(),
+        expectedReturnType = getter.returnType,
+        semanticName = semanticName,
     ) ?: throw PatchException(
         "NewX author type $authorDescriptor does not expose the minimal-user $semanticName accessor " +
             "${getter.name}()",
@@ -999,10 +867,12 @@ private fun resolveAuthorMethodGetter(
     semanticName: String,
 ): MethodReference {
     val getter =
-        resolveInterfaceMethodByName(
+        resolveInterfaceMethod(
             descriptor = authorDescriptor,
             name = name,
             parameterTypes = emptyList(),
+            expectedReturnType = null,
+            semanticName = semanticName,
         ) ?: throw PatchException(
             "NewX author type $authorDescriptor does not expose the $semanticName accessor $name()",
         )
@@ -1012,67 +882,32 @@ private fun resolveAuthorMethodGetter(
     return getter
 }
 
-private fun resolveInterfaceMethodByName(
-    descriptor: String,
-    name: String,
-    parameterTypes: List<String>,
-    visited: MutableSet<String> = mutableSetOf(),
-): MethodReference? {
-    if (!visited.add(descriptor)) return null
-    val classDef = classDefByOrNull(descriptor) ?: return null
-    val matches = classDef.methods.filter { method ->
-        method.name == name &&
-            method.parameterTypes.map(CharSequence::toString) == parameterTypes
-    }
-    if (matches.isNotEmpty()) {
-        val method = requireExactlyOne("NewX author $name declaration in $classDef", matches)
-        return ImmutableMethodReference(
-            descriptor,
-            name,
-            parameterTypes,
-            method.returnType,
-        )
-    }
-    for (interfaceDescriptor in classDef.interfaces) {
-        resolveInterfaceMethodByName(
-            descriptor = interfaceDescriptor.toString(),
-            name = name,
-            parameterTypes = parameterTypes,
-            visited = visited,
-        )?.let { return it }
-    }
-    return null
-}
-
 private fun resolveInterfaceMethod(
     descriptor: String,
     name: String,
     parameterTypes: List<String>,
-    returnType: String,
+    expectedReturnType: String?,
+    semanticName: String,
     visited: MutableSet<String> = mutableSetOf(),
 ): MethodReference? {
     if (!visited.add(descriptor)) return null
     val classDef = classDefByOrNull(descriptor) ?: return null
     val matches = classDef.methods.filter { method ->
         method.name == name &&
-            method.parameterTypes.map(CharSequence::toString) == parameterTypes &&
-            method.returnType == returnType
+            method.parameterDescriptors() == parameterTypes &&
+            (expectedReturnType == null || method.returnType == expectedReturnType)
     }
-    if (matches.size > 1) {
-        throw PatchException(
-            "Expected one NewX author screen-name declaration in $classDef, found " +
-                "${matches.size}: ${matches.joinToString()}",
-        )
-    }
-    if (matches.size == 1) {
-        return ImmutableMethodReference(descriptor, name, parameterTypes, returnType)
+    if (matches.isNotEmpty()) {
+        val resolved = requireExactlyOne("NewX author $semanticName ($name) declaration in $classDef", matches)
+        return ImmutableMethodReference(descriptor, name, parameterTypes, resolved.returnType)
     }
     for (interfaceDescriptor in classDef.interfaces) {
         resolveInterfaceMethod(
             descriptor = interfaceDescriptor.toString(),
             name = name,
             parameterTypes = parameterTypes,
-            returnType = returnType,
+            expectedReturnType = expectedReturnType,
+            semanticName = semanticName,
             visited = visited,
         )?.let { return it }
     }
@@ -1228,6 +1063,39 @@ private fun FieldReference.requireType(expectedType: String, semanticName: Strin
     )
 }
 
+private fun MutableMethod.withLocals(owner: MutableClass, locals: Int): MutableMethod {
+    val impl = implementation
+        ?: throw PatchException("NewX timeline bridge has no implementation: $this")
+    val currentLocals = impl.registerCount - numberOfParameterRegisters
+    if (maxOf(currentLocals, locals) + numberOfParameterRegisters > 16) {
+        throw PatchException("NewX timeline bridge exceeds 4-bit register limit: $this")
+    }
+    if (currentLocals >= locals) return this
+    return cloneMutable(additionalRegisters = locals - currentLocals).also { clone ->
+        owner.methods.remove(this)
+        owner.methods.add(clone)
+    }
+}
+
+private fun MutableClass.patchTimelineBridge(
+    name: String,
+    returnType: String = OBJECT_DESCRIPTOR,
+    locals: Int = 0,
+    replaceBody: Boolean = locals > 0,
+    block: Block.(receiver: Int) -> Unit,
+) {
+    val target = requireBridge(name, OBJECT_DESCRIPTOR, returnType).withLocals(this, locals)
+    if (replaceBody) {
+        val implementation =
+            target.implementation
+                ?: throw PatchException("NewX timeline bridge $name has no implementation")
+        while (implementation.instructions.isNotEmpty()) {
+            implementation.removeInstruction(implementation.instructions.lastIndex)
+        }
+    }
+    target.patchBridge { block(target.p0Register) }
+}
+
 private fun patchPostTextBridges(
     postDescriptor: String,
     textGetter: MethodReference,
@@ -1235,69 +1103,12 @@ private fun patchPostTextBridges(
 ) {
     val filterClass = mutableClassDefBy(TIMELINE_FILTER_DESCRIPTOR)
 
-    /**
-     * Resolves the single NewX timeline bridge [name] and prepares it for injection: a bridge that
-     * needs local register headroom is cloned with [additionalRegisters] registers added on top of
-     * its parameter registers, and [replaceBody] empties the release stub before the injected block.
-     */
-    fun resolveBridge(
-        name: String,
-        parameters: String,
-        returnType: String,
-        additionalRegisters: Int = 0,
-        replaceBody: Boolean = false,
-    ): MutableMethod {
-        val matches =
-            filterClass.methods.filter { method ->
-                method.name == name &&
-                    method.parameterTypes.joinToString("") == parameters &&
-                    method.returnType == returnType
-            }
-        if (matches.size != 1) {
-            throw PatchException(
-                "Expected one NewX timeline bridge $name($parameters)$returnType, found " +
-                    "${matches.size}: ${matches.joinToString()}",
-            )
-        }
-
-        val originalMethod = matches.single()
-        val method =
-            if (additionalRegisters == 0) {
-                originalMethod
-            } else {
-                val clonedMethod =
-                    originalMethod.cloneMutable(
-                        additionalRegisters = originalMethod.numberOfParameterRegisters + additionalRegisters,
-                    )
-                filterClass.methods.remove(originalMethod)
-                filterClass.methods.add(clonedMethod)
-                clonedMethod
-            }
-        if (replaceBody) {
-            val implementation =
-                method.implementation
-                    ?: throw PatchException("NewX timeline bridge $name has no implementation")
-            while (implementation.instructions.isNotEmpty()) {
-                implementation.removeInstruction(implementation.instructions.lastIndex)
-            }
-        }
-        return method
-    }
-
     // Canonical-post text bridge: prefers full NotePost text over 280-char truncated text.
-    val canonicalPostTextBridge =
-        resolveBridge(
-            CANONICAL_POST_TEXT_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    canonicalPostTextBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(CANONICAL_POST_TEXT_BRIDGE, STRING_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
         val checkRegister = 1
         val canonicalRegister = 2
-        move(workRegister, canonicalPostTextBridge.p0Register, OBJECT_DESCRIPTOR)
+        move(workRegister, p0, OBJECT_DESCRIPTOR)
         ifEqz(workRegister, Target.Local(TEXT_NULL_LABEL))
         checkCast(workRegister, postTextModels.canonicalPostDescriptor)
         move(canonicalRegister, workRegister, OBJECT_DESCRIPTOR)
@@ -1332,18 +1143,10 @@ private fun patchPostTextBridges(
 
     // Effective post text: resolves rePostedPost ?: canonicalPost with full NotePost text,
     // falling back to UrtTimelinePost.getText() when no contextual/canonical post is present.
-    val postTextBridge =
-        resolveBridge(
-            POST_TEXT_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    postTextBridge.insertHook(index = 0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(POST_TEXT_BRIDGE, STRING_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
         readEffectiveCanonicalPost(
-            receiverRegister = postTextBridge.p0Register,
+            receiverRegister = p0,
             workRegister = workRegister,
             typeCheckRegister = 1,
             contextualRegister = 2,
@@ -1358,7 +1161,7 @@ private fun patchPostTextBridges(
         moveResult(workRegister, STRING_DESCRIPTOR)
         ifNez(workRegister, Target.Local(POST_TEXT_RETURN_LABEL))
         label(POST_TEXT_FALLBACK_LABEL)
-        move(workRegister, postTextBridge.p0Register, OBJECT_DESCRIPTOR)
+        move(workRegister, p0, OBJECT_DESCRIPTOR)
         ifEqz(workRegister, Target.Local(POST_TEXT_NULL_LABEL))
         checkCast(workRegister, postDescriptor)
         invokeVirtual(textGetter, workRegister)
@@ -1370,47 +1173,24 @@ private fun patchPostTextBridges(
         returnObject(workRegister)
     }
 
-    val mentionStartIdxBridge =
-        resolveBridge(MENTION_START_IDX_BRIDGE, OBJECT_DESCRIPTOR, INTEGER_DESCRIPTOR)
-    mentionStartIdxBridge.insertHook(index = 0, relocateBranchTargets = false) {
-        val receiverRegister = mentionStartIdxBridge.p0Register
-        checkCast(receiverRegister, postTextModels.mentionDescriptor)
-        iget(receiverRegister, receiverRegister, postTextModels.mentionStartIdxField)
-        returnValue(receiverRegister)
-    }
-
-    val mentionEndIdxBridge =
-        resolveBridge(MENTION_END_IDX_BRIDGE, OBJECT_DESCRIPTOR, INTEGER_DESCRIPTOR)
-    mentionEndIdxBridge.insertHook(index = 0, relocateBranchTargets = false) {
-        val receiverRegister = mentionEndIdxBridge.p0Register
-        checkCast(receiverRegister, postTextModels.mentionDescriptor)
-        iget(receiverRegister, receiverRegister, postTextModels.mentionEndIdxField)
-        returnValue(receiverRegister)
-    }
-
-    val mentionScreenNameBridge =
-        resolveBridge(MENTION_SCREEN_NAME_BRIDGE, OBJECT_DESCRIPTOR, STRING_DESCRIPTOR)
-    mentionScreenNameBridge.insertHook(index = 0, relocateBranchTargets = false) {
-        val receiverRegister = mentionScreenNameBridge.p0Register
-        checkCast(receiverRegister, postTextModels.mentionDescriptor)
-        iget(receiverRegister, receiverRegister, postTextModels.mentionScreenNameField)
-        returnObject(receiverRegister)
+    listOf(
+        Triple(MENTION_START_IDX_BRIDGE, INTEGER_DESCRIPTOR, postTextModels.mentionStartIdxField),
+        Triple(MENTION_END_IDX_BRIDGE, INTEGER_DESCRIPTOR, postTextModels.mentionEndIdxField),
+        Triple(MENTION_SCREEN_NAME_BRIDGE, STRING_DESCRIPTOR, postTextModels.mentionScreenNameField),
+    ).forEach { (bridgeName, returnType, field) ->
+        filterClass.patchTimelineBridge(bridgeName, returnType) { p0 ->
+            checkCast(p0, postTextModels.mentionDescriptor)
+            iget(p0, p0, field)
+            if (returnType == INTEGER_DESCRIPTOR) returnValue(p0) else returnObject(p0)
+        }
     }
 
     // The contextual-post bridges resolve the effective post (rePostedPost.canonicalPost ?: canonicalPost)
     // with null guards so reposts cannot bypass author, verified, or keyword filters.
-    val repliedPostIdBridge =
-        resolveBridge(
-            REPLIED_POST_ID_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            OBJECT_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    repliedPostIdBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(REPLIED_POST_ID_BRIDGE, OBJECT_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
         readEffectiveCanonicalPost(
-            receiverRegister = repliedPostIdBridge.p0Register,
+            receiverRegister = p0,
             workRegister = workRegister,
             typeCheckRegister = 1,
             contextualRegister = 2,
@@ -1425,18 +1205,10 @@ private fun patchPostTextBridges(
         returnObject(workRegister)
     }
 
-    val postMentionsBridge =
-        resolveBridge(
-            POST_MENTIONS_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            LIST_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    postMentionsBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(POST_MENTIONS_BRIDGE, LIST_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
         readEffectiveCanonicalPost(
-            receiverRegister = postMentionsBridge.p0Register,
+            receiverRegister = p0,
             workRegister = workRegister,
             typeCheckRegister = 1,
             contextualRegister = 2,
@@ -1455,115 +1227,69 @@ private fun patchPostTextBridges(
         returnObject(workRegister)
     }
 
-    val authorScreenNameBridge =
-        resolveBridge(
-            POST_AUTHOR_SCREEN_NAME_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    authorScreenNameBridge.insertHook(0, relocateBranchTargets = false) {
-        val workRegister = 0
-        readEffectiveCanonicalPost(
-            receiverRegister = authorScreenNameBridge.p0Register,
-            workRegister = workRegister,
-            typeCheckRegister = 1,
-            contextualRegister = 2,
-            postDescriptor = postDescriptor,
-            postTextModels = postTextModels,
-            noContextualResultLabel = POST_AUTHOR_NO_CONTEXTUAL_RESULT_LABEL,
-        )
-        iget(workRegister, workRegister, postTextModels.authorField)
-        ifEqz(workRegister, Target.Local(POST_AUTHOR_NULL_LABEL))
-        checkCast(workRegister, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorScreenNameGetter, workRegister)
-        moveResult(workRegister, STRING_DESCRIPTOR)
-        returnObject(workRegister)
-        label(POST_AUTHOR_NO_CONTEXTUAL_RESULT_LABEL)
-        label(POST_AUTHOR_NULL_LABEL)
-        constInt(workRegister, 0)
-        returnObject(workRegister)
+    fun patchEffectiveAuthorBridge(
+        bridgeName: String,
+        getter: MethodReference,
+        returnType: String,
+        noContextualLabel: String,
+        nullLabel: String,
+        convertToString: Boolean = false,
+    ) {
+        filterClass.patchTimelineBridge(bridgeName, returnType, locals = 3) { p0 ->
+            val workRegister = 0
+            readEffectiveCanonicalPost(
+                receiverRegister = p0,
+                workRegister = workRegister,
+                typeCheckRegister = 1,
+                contextualRegister = 2,
+                postDescriptor = postDescriptor,
+                postTextModels = postTextModels,
+                noContextualResultLabel = noContextualLabel,
+            )
+            emitAuthorGetter(
+                workRegister = workRegister,
+                authorField = postTextModels.authorField,
+                getter = getter,
+                getterReturnType = if (convertToString) OBJECT_DESCRIPTOR else returnType,
+                nullLabel = nullLabel,
+                convertToString = convertToString,
+            )
+            returnObject(workRegister)
+            label(noContextualLabel)
+            label(nullLabel)
+            constInt(workRegister, 0)
+            returnObject(workRegister)
+        }
     }
 
-    val authorVerifiedTypeBridge =
-        resolveBridge(
-            POST_AUTHOR_VERIFIED_TYPE_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            OBJECT_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    authorVerifiedTypeBridge.insertHook(0, relocateBranchTargets = false) {
-        val workRegister = 0
-        readEffectiveCanonicalPost(
-            receiverRegister = authorVerifiedTypeBridge.p0Register,
-            workRegister = workRegister,
-            typeCheckRegister = 1,
-            contextualRegister = 2,
-            postDescriptor = postDescriptor,
-            postTextModels = postTextModels,
-            noContextualResultLabel = POST_AUTHOR_VERIFIED_TYPE_NO_CONTEXTUAL_RESULT_LABEL,
-        )
-        iget(workRegister, workRegister, postTextModels.authorField)
-        ifEqz(workRegister, Target.Local(POST_AUTHOR_VERIFIED_TYPE_NULL_LABEL))
-        checkCast(workRegister, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorVerifiedTypeGetter, workRegister)
-        moveResult(workRegister, OBJECT_DESCRIPTOR)
-        returnObject(workRegister)
-        label(POST_AUTHOR_VERIFIED_TYPE_NO_CONTEXTUAL_RESULT_LABEL)
-        label(POST_AUTHOR_VERIFIED_TYPE_NULL_LABEL)
-        constInt(workRegister, 0)
-        returnObject(workRegister)
-    }
+    patchEffectiveAuthorBridge(
+        POST_AUTHOR_SCREEN_NAME_BRIDGE,
+        postTextModels.authorScreenNameGetter,
+        STRING_DESCRIPTOR,
+        POST_AUTHOR_NO_CONTEXTUAL_RESULT_LABEL,
+        POST_AUTHOR_NULL_LABEL,
+    )
+    patchEffectiveAuthorBridge(
+        POST_AUTHOR_VERIFIED_TYPE_BRIDGE,
+        postTextModels.authorVerifiedTypeGetter,
+        OBJECT_DESCRIPTOR,
+        POST_AUTHOR_VERIFIED_TYPE_NO_CONTEXTUAL_RESULT_LABEL,
+        POST_AUTHOR_VERIFIED_TYPE_NULL_LABEL,
+    )
+    patchEffectiveAuthorBridge(
+        POST_AUTHOR_ID_BRIDGE,
+        postTextModels.authorIdGetter,
+        STRING_DESCRIPTOR,
+        POST_AUTHOR_ID_NO_CONTEXTUAL_RESULT_LABEL,
+        POST_AUTHOR_ID_NULL_LABEL,
+        convertToString = true,
+    )
 
-    val authorIdBridge =
-        resolveBridge(
-            POST_AUTHOR_ID_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    authorIdBridge.insertHook(0, relocateBranchTargets = false) {
+    // Effective, wrapper, quoted, and nested-quoted canonical-post extractors for filtering.
+    filterClass.patchTimelineBridge(EFFECTIVE_CANONICAL_POST_BRIDGE, OBJECT_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
         readEffectiveCanonicalPost(
-            receiverRegister = authorIdBridge.p0Register,
-            workRegister = workRegister,
-            typeCheckRegister = 1,
-            contextualRegister = 2,
-            postDescriptor = postDescriptor,
-            postTextModels = postTextModels,
-            noContextualResultLabel = POST_AUTHOR_ID_NO_CONTEXTUAL_RESULT_LABEL,
-        )
-        iget(workRegister, workRegister, postTextModels.authorField)
-        ifEqz(workRegister, Target.Local(POST_AUTHOR_ID_NULL_LABEL))
-        checkCast(workRegister, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorIdGetter, workRegister)
-        moveResult(workRegister, OBJECT_DESCRIPTOR)
-        ifEqz(workRegister, Target.Local(POST_AUTHOR_ID_NULL_LABEL))
-        invokeVirtual(methodReference(OBJECT_TO_STRING_DESCRIPTOR), workRegister)
-        moveResult(workRegister, STRING_DESCRIPTOR)
-        returnObject(workRegister)
-        label(POST_AUTHOR_ID_NO_CONTEXTUAL_RESULT_LABEL)
-        label(POST_AUTHOR_ID_NULL_LABEL)
-        constInt(workRegister, 0)
-        returnObject(workRegister)
-    }
-
-    // Effective, wrapper, and quoted canonical-post extractors for comprehensive filtering.
-    val effectiveCanonicalBridge =
-        resolveBridge(
-            EFFECTIVE_CANONICAL_POST_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            OBJECT_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    effectiveCanonicalBridge.insertHook(0, relocateBranchTargets = false) {
-        val workRegister = 0
-        readEffectiveCanonicalPost(
-            receiverRegister = effectiveCanonicalBridge.p0Register,
+            receiverRegister = p0,
             workRegister = workRegister,
             typeCheckRegister = 1,
             contextualRegister = 2,
@@ -1577,19 +1303,11 @@ private fun patchPostTextBridges(
         returnObject(workRegister)
     }
 
-    val wrapperCanonicalBridge =
-        resolveBridge(
-            WRAPPER_CANONICAL_POST_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            OBJECT_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    wrapperCanonicalBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(WRAPPER_CANONICAL_POST_BRIDGE, OBJECT_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
         val typeCheckRegister = 1
         val contextualRegister = 2
-        move(workRegister, wrapperCanonicalBridge.p0Register, OBJECT_DESCRIPTOR)
+        move(workRegister, p0, OBJECT_DESCRIPTOR)
         ifEqz(workRegister, Target.Local(WRAPPER_NULL_LABEL))
         checkCast(workRegister, postDescriptor)
         iget(workRegister, workRegister, postTextModels.postResultField)
@@ -1607,39 +1325,19 @@ private fun patchPostTextBridges(
         returnObject(workRegister)
     }
 
-    val quotedCanonicalBridge =
-        resolveBridge(
-            QUOTED_CANONICAL_POST_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            OBJECT_DESCRIPTOR,
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    quotedCanonicalBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(QUOTED_CANONICAL_POST_BRIDGE, OBJECT_DESCRIPTOR, locals = 3) { p0 ->
         val workRegister = 0
-        val typeCheckRegister = 1
-        val contextualRegister = 2
-        move(workRegister, quotedCanonicalBridge.p0Register, OBJECT_DESCRIPTOR)
-        ifEqz(workRegister, Target.Local(QUOTED_NULL_LABEL))
-        checkCast(workRegister, postDescriptor)
-        iget(workRegister, workRegister, postTextModels.postResultField)
-        instanceOf(typeCheckRegister, workRegister, postTextModels.contextualPostDescriptor)
-        ifEqz(typeCheckRegister, Target.Local(QUOTED_NULL_LABEL))
-        checkCast(workRegister, postTextModels.contextualPostDescriptor)
-        move(contextualRegister, workRegister, OBJECT_DESCRIPTOR)
-        readModelAccessor(postTextModels.contextualRepostedPost, workRegister)
-        ifEqz(workRegister, Target.Local(QUOTED_CHECK_DIRECT_LABEL))
-        checkCast(workRegister, postTextModels.repostedPostDescriptor)
-        readModelAccessor(postTextModels.repostedQuotedPost, workRegister)
-        ifNez(workRegister, Target.Local(QUOTED_CHECK_TYPE_LABEL))
-        label(QUOTED_CHECK_DIRECT_LABEL)
-        move(workRegister, contextualRegister, OBJECT_DESCRIPTOR)
-        readModelAccessor(postTextModels.contextualQuotedPost, workRegister)
-        ifEqz(workRegister, Target.Local(QUOTED_NULL_LABEL))
-        label(QUOTED_CHECK_TYPE_LABEL)
-        instanceOf(typeCheckRegister, workRegister, postTextModels.contextualPostDescriptor)
-        ifEqz(typeCheckRegister, Target.Local(QUOTED_NULL_LABEL))
-        checkCast(workRegister, postTextModels.contextualPostDescriptor)
+        readQuotedContextualPost(
+            receiverRegister = p0,
+            workRegister = workRegister,
+            typeCheckRegister = 1,
+            contextualRegister = 2,
+            postDescriptor = postDescriptor,
+            postTextModels = postTextModels,
+            checkDirectLabel = QUOTED_CHECK_DIRECT_LABEL,
+            checkTypeLabel = QUOTED_CHECK_TYPE_LABEL,
+            nullLabel = QUOTED_NULL_LABEL,
+        )
         readModelAccessor(postTextModels.contextualCanonicalPost, workRegister)
         returnObject(workRegister)
         label(QUOTED_NULL_LABEL)
@@ -1647,121 +1345,88 @@ private fun patchPostTextBridges(
         returnObject(workRegister)
     }
 
+    filterClass.patchTimelineBridge(NESTED_QUOTED_CANONICAL_POST_BRIDGE, OBJECT_DESCRIPTOR, locals = 3) { p0 ->
+        val workRegister = 0
+        val typeCheckRegister = 1
+        readQuotedContextualPost(
+            receiverRegister = p0,
+            workRegister = workRegister,
+            typeCheckRegister = typeCheckRegister,
+            contextualRegister = 2,
+            postDescriptor = postDescriptor,
+            postTextModels = postTextModels,
+            checkDirectLabel = NESTED_QUOTED_CHECK_DIRECT_LABEL,
+            checkTypeLabel = NESTED_QUOTED_CHECK_TYPE_LABEL,
+            nullLabel = NESTED_QUOTED_NULL_LABEL,
+        )
+        readModelAccessor(postTextModels.contextualQuotedPost, workRegister)
+        ifEqz(workRegister, Target.Local(NESTED_QUOTED_NULL_LABEL))
+        instanceOf(typeCheckRegister, workRegister, postTextModels.contextualPostDescriptor)
+        ifEqz(typeCheckRegister, Target.Local(NESTED_QUOTED_NULL_LABEL))
+        checkCast(workRegister, postTextModels.contextualPostDescriptor)
+        readModelAccessor(postTextModels.contextualCanonicalPost, workRegister)
+        returnObject(workRegister)
+        label(NESTED_QUOTED_NULL_LABEL)
+        constInt(workRegister, 0)
+        returnObject(workRegister)
+    }
+
     // Per-CanonicalPost field bridges reused across effective, wrapper, and quoted posts.
-    val canonicalAuthorScreenNameBridge =
-        resolveBridge(
-            CANONICAL_POST_AUTHOR_SCREEN_NAME_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 1,
-            replaceBody = true,
-        )
-    canonicalAuthorScreenNameBridge.insertHook(0, relocateBranchTargets = false) {
-        val work = 0
-        move(work, canonicalAuthorScreenNameBridge.p0Register, OBJECT_DESCRIPTOR)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.canonicalPostDescriptor)
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorScreenNameGetter, work)
-        moveResult(work, STRING_DESCRIPTOR)
-        returnObject(work)
-        label(CANONICAL_NULL_LABEL)
-        constInt(work, 0)
-        returnObject(work)
+    fun patchCanonicalAuthorBridge(
+        bridgeName: String,
+        getter: MethodReference,
+        returnType: String,
+        convertToString: Boolean = false,
+    ) {
+        filterClass.patchTimelineBridge(bridgeName, returnType, locals = 1) { p0 ->
+            val work = 0
+            move(work, p0, OBJECT_DESCRIPTOR)
+            ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
+            checkCast(work, postTextModels.canonicalPostDescriptor)
+            emitAuthorGetter(
+                workRegister = work,
+                authorField = postTextModels.authorField,
+                getter = getter,
+                getterReturnType = if (convertToString) OBJECT_DESCRIPTOR else returnType,
+                nullLabel = CANONICAL_NULL_LABEL,
+                convertToString = convertToString,
+            )
+            returnObject(work)
+            label(CANONICAL_NULL_LABEL)
+            constInt(work, 0)
+            returnObject(work)
+        }
     }
 
-    val canonicalAuthorNameBridge =
-        resolveBridge(
-            CANONICAL_POST_AUTHOR_NAME_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 1,
-            replaceBody = true,
-        )
-    canonicalAuthorNameBridge.insertHook(0, relocateBranchTargets = false) {
-        val work = 0
-        move(work, canonicalAuthorNameBridge.p0Register, OBJECT_DESCRIPTOR)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.canonicalPostDescriptor)
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorNameGetter, work)
-        moveResult(work, STRING_DESCRIPTOR)
-        returnObject(work)
-        label(CANONICAL_NULL_LABEL)
-        constInt(work, 0)
-        returnObject(work)
-    }
-
-    val canonicalAuthorVerifiedBridge =
-        resolveBridge(
-            CANONICAL_POST_AUTHOR_VERIFIED_TYPE_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            OBJECT_DESCRIPTOR,
-            additionalRegisters = 1,
-            replaceBody = true,
-        )
-    canonicalAuthorVerifiedBridge.insertHook(0, relocateBranchTargets = false) {
-        val work = 0
-        move(work, canonicalAuthorVerifiedBridge.p0Register, OBJECT_DESCRIPTOR)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.canonicalPostDescriptor)
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorVerifiedTypeGetter, work)
-        moveResult(work, OBJECT_DESCRIPTOR)
-        returnObject(work)
-        label(CANONICAL_NULL_LABEL)
-        constInt(work, 0)
-        returnObject(work)
-    }
-
-    val canonicalAuthorIdBridge =
-        resolveBridge(
-            CANONICAL_POST_AUTHOR_ID_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            STRING_DESCRIPTOR,
-            additionalRegisters = 1,
-            replaceBody = true,
-        )
-    canonicalAuthorIdBridge.insertHook(0, relocateBranchTargets = false) {
-        val work = 0
-        move(work, canonicalAuthorIdBridge.p0Register, OBJECT_DESCRIPTOR)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.canonicalPostDescriptor)
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorIdGetter, work)
-        moveResult(work, OBJECT_DESCRIPTOR)
-        ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
-        invokeVirtual(methodReference(OBJECT_TO_STRING_DESCRIPTOR), work)
-        moveResult(work, STRING_DESCRIPTOR)
-        returnObject(work)
-        label(CANONICAL_NULL_LABEL)
-        constInt(work, 0)
-        returnObject(work)
-    }
+    patchCanonicalAuthorBridge(
+        CANONICAL_POST_AUTHOR_SCREEN_NAME_BRIDGE,
+        postTextModels.authorScreenNameGetter,
+        STRING_DESCRIPTOR,
+    )
+    patchCanonicalAuthorBridge(
+        CANONICAL_POST_AUTHOR_NAME_BRIDGE,
+        postTextModels.authorNameGetter,
+        STRING_DESCRIPTOR,
+    )
+    patchCanonicalAuthorBridge(
+        CANONICAL_POST_AUTHOR_VERIFIED_TYPE_BRIDGE,
+        postTextModels.authorVerifiedTypeGetter,
+        OBJECT_DESCRIPTOR,
+    )
+    patchCanonicalAuthorBridge(
+        CANONICAL_POST_AUTHOR_ID_BRIDGE,
+        postTextModels.authorIdGetter,
+        STRING_DESCRIPTOR,
+        convertToString = true,
+    )
 
     if (postTextModels.authorFriendshipGetter != null &&
         postTextModels.friendshipDescriptor != null &&
         postTextModels.friendshipIsFollowedByMe != null
     ) {
-        val canonicalAuthorFollowedBridge =
-            resolveBridge(
-                CANONICAL_POST_AUTHOR_FOLLOWED_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                "Z",
-                additionalRegisters = 1,
-                replaceBody = true,
-            )
-        canonicalAuthorFollowedBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(CANONICAL_POST_AUTHOR_FOLLOWED_BRIDGE, "Z", locals = 1) { p0 ->
             val work = 0
-            move(work, canonicalAuthorFollowedBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_FALSE_LABEL))
             checkCast(work, postTextModels.canonicalPostDescriptor)
             iget(work, work, postTextModels.authorField)
@@ -1780,17 +1445,9 @@ private fun patchPostTextBridges(
     }
 
     if (postTextModels.urlsField != null) {
-        val canonicalUrlsBridge =
-            resolveBridge(
-                CANONICAL_POST_URLS_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                LIST_DESCRIPTOR,
-                additionalRegisters = 1,
-                replaceBody = true,
-            )
-        canonicalUrlsBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(CANONICAL_POST_URLS_BRIDGE, LIST_DESCRIPTOR, locals = 1) { p0 ->
             val work = 0
-            move(work, canonicalUrlsBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
             checkCast(work, postTextModels.canonicalPostDescriptor)
             iget(work, work, postTextModels.entityListField)
@@ -1808,46 +1465,27 @@ private fun patchPostTextBridges(
         postTextModels.urlEntityExpandedUrlField != null &&
         postTextModels.urlEntityDisplayUrlField != null
     ) {
-        val expandedUrlBridge =
-            resolveBridge(URL_ENTITY_EXPANDED_URL_BRIDGE, OBJECT_DESCRIPTOR, STRING_DESCRIPTOR)
-        expandedUrlBridge.insertHook(0, relocateBranchTargets = false) {
-            val reg = expandedUrlBridge.p0Register
-            ifEqz(reg, Target.Local(CANONICAL_NULL_LABEL))
-            checkCast(reg, postTextModels.urlEntityDescriptor)
-            iget(reg, reg, postTextModels.urlEntityExpandedUrlField)
-            returnObject(reg)
-            label(CANONICAL_NULL_LABEL)
-            constInt(reg, 0)
-            returnObject(reg)
-        }
-
-        val displayUrlBridge =
-            resolveBridge(URL_ENTITY_DISPLAY_URL_BRIDGE, OBJECT_DESCRIPTOR, STRING_DESCRIPTOR)
-        displayUrlBridge.insertHook(0, relocateBranchTargets = false) {
-            val reg = displayUrlBridge.p0Register
-            ifEqz(reg, Target.Local(CANONICAL_NULL_LABEL))
-            checkCast(reg, postTextModels.urlEntityDescriptor)
-            iget(reg, reg, postTextModels.urlEntityDisplayUrlField)
-            returnObject(reg)
-            label(CANONICAL_NULL_LABEL)
-            constInt(reg, 0)
-            returnObject(reg)
+        listOf(
+            URL_ENTITY_EXPANDED_URL_BRIDGE to postTextModels.urlEntityExpandedUrlField,
+            URL_ENTITY_DISPLAY_URL_BRIDGE to postTextModels.urlEntityDisplayUrlField,
+        ).forEach { (bridgeName, urlField) ->
+            filterClass.patchTimelineBridge(bridgeName, STRING_DESCRIPTOR, replaceBody = true) { reg ->
+                ifEqz(reg, Target.Local(CANONICAL_NULL_LABEL))
+                checkCast(reg, postTextModels.urlEntityDescriptor)
+                iget(reg, reg, urlField)
+                returnObject(reg)
+                label(CANONICAL_NULL_LABEL)
+                constInt(reg, 0)
+                returnObject(reg)
+            }
         }
     }
 
     if (postTextModels.canonicalMediaAccessor != null) {
-        val canonicalMediaBridge =
-            resolveBridge(
-                CANONICAL_POST_MEDIA_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                ITERABLE_DESCRIPTOR,
-                additionalRegisters = 2,
-                replaceBody = true,
-            )
-        canonicalMediaBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(CANONICAL_POST_MEDIA_BRIDGE, ITERABLE_DESCRIPTOR, locals = 2) { p0 ->
             val work = 0
             val check = 1
-            move(work, canonicalMediaBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
             checkCast(work, postTextModels.canonicalPostDescriptor)
             readModelAccessor(postTextModels.canonicalMediaAccessor, work)
@@ -1866,18 +1504,10 @@ private fun patchPostTextBridges(
         postTextModels.mediaVideoDescriptor != null ||
         postTextModels.mediaGifDescriptor != null
     ) {
-        val mediaItemKindBridge =
-            resolveBridge(
-                MEDIA_ITEM_KIND_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                INTEGER_DESCRIPTOR,
-                additionalRegisters = 2,
-                replaceBody = true,
-            )
-        mediaItemKindBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(MEDIA_ITEM_KIND_BRIDGE, INTEGER_DESCRIPTOR, locals = 2) { p0 ->
             val work = 0
             val check = 1
-            move(work, mediaItemKindBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(MEDIA_KIND_UNKNOWN_LABEL))
             if (postTextModels.mediaGifDescriptor != null) {
                 instanceOf(check, work, postTextModels.mediaGifDescriptor)
@@ -1906,17 +1536,9 @@ private fun patchPostTextBridges(
     }
 
     if (postTextModels.canonicalLegacyCardAccessor != null) {
-        val legacyCardBridge =
-            resolveBridge(
-                CANONICAL_POST_LEGACY_CARD_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                "Z",
-                additionalRegisters = 1,
-                replaceBody = true,
-            )
-        legacyCardBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(CANONICAL_POST_LEGACY_CARD_BRIDGE, "Z", locals = 1) { p0 ->
             val work = 0
-            move(work, legacyCardBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_FALSE_LABEL))
             checkCast(work, postTextModels.canonicalPostDescriptor)
             readModelAccessor(postTextModels.canonicalLegacyCardAccessor, work)
@@ -1930,17 +1552,9 @@ private fun patchPostTextBridges(
     }
 
     if (postTextModels.canonicalLangAccessor != null) {
-        val canonicalLangBridge =
-            resolveBridge(
-                CANONICAL_POST_LANG_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                STRING_DESCRIPTOR,
-                additionalRegisters = 1,
-                replaceBody = true,
-            )
-        canonicalLangBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(CANONICAL_POST_LANG_BRIDGE, STRING_DESCRIPTOR, locals = 1) { p0 ->
             val work = 0
-            move(work, canonicalLangBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
             checkCast(work, postTextModels.canonicalPostDescriptor)
             readModelAccessor(postTextModels.canonicalLangAccessor, work)
@@ -1959,18 +1573,10 @@ private fun patchPostTextBridges(
     }
 
     if (postTextModels.hashtagsAccessor != null) {
-        val canonicalHashtagsBridge =
-            resolveBridge(
-                CANONICAL_POST_HASHTAGS_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                LIST_DESCRIPTOR,
-                additionalRegisters = 2,
-                replaceBody = true,
-            )
-        canonicalHashtagsBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(CANONICAL_POST_HASHTAGS_BRIDGE, LIST_DESCRIPTOR, locals = 2) { p0 ->
             val work = 0
             val check = 1
-            move(work, canonicalHashtagsBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
             checkCast(work, postTextModels.canonicalPostDescriptor)
             iget(work, work, postTextModels.entityListField)
@@ -1991,17 +1597,9 @@ private fun patchPostTextBridges(
     if (postTextModels.hashtagEntityDescriptor != null &&
         postTextModels.hashtagEntityTextAccessor != null
     ) {
-        val hashtagEntityTextBridge =
-            resolveBridge(
-                HASHTAG_ENTITY_TEXT_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                STRING_DESCRIPTOR,
-                additionalRegisters = 1,
-                replaceBody = true,
-            )
-        hashtagEntityTextBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(HASHTAG_ENTITY_TEXT_BRIDGE, STRING_DESCRIPTOR, locals = 1) { p0 ->
             val work = 0
-            move(work, hashtagEntityTextBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(CANONICAL_NULL_LABEL))
             checkCast(work, postTextModels.hashtagEntityDescriptor)
             readModelAccessor(postTextModels.hashtagEntityTextAccessor, work)
@@ -2013,18 +1611,10 @@ private fun patchPostTextBridges(
     }
 
     // Post-type flags: repost, quote tweet, and recommendation social-proof context.
-    val isRepostBridge =
-        resolveBridge(
-            IS_POST_REPOST_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            "Z",
-            additionalRegisters = 1,
-            replaceBody = true,
-        )
-    isRepostBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(IS_POST_REPOST_BRIDGE, "Z", locals = 2) { p0 ->
         val work = 0
         val check = 1
-        move(work, isRepostBridge.p0Register, OBJECT_DESCRIPTOR)
+        move(work, p0, OBJECT_DESCRIPTOR)
         ifEqz(work, Target.Local(FLAG_FALSE_LABEL))
         checkCast(work, postDescriptor)
         iget(work, work, postTextModels.postResultField)
@@ -2040,19 +1630,11 @@ private fun patchPostTextBridges(
         returnValue(work)
     }
 
-    val isQuoteBridge =
-        resolveBridge(
-            IS_POST_QUOTE_BRIDGE,
-            OBJECT_DESCRIPTOR,
-            "Z",
-            additionalRegisters = 2,
-            replaceBody = true,
-        )
-    isQuoteBridge.insertHook(0, relocateBranchTargets = false) {
+    filterClass.patchTimelineBridge(IS_POST_QUOTE_BRIDGE, "Z", locals = 3) { p0 ->
         val work = 0
         val check = 1
         val contextual = 2
-        move(work, isQuoteBridge.p0Register, OBJECT_DESCRIPTOR)
+        move(work, p0, OBJECT_DESCRIPTOR)
         ifEqz(work, Target.Local(FLAG_FALSE_LABEL))
         checkCast(work, postDescriptor)
         iget(work, work, postTextModels.postResultField)
@@ -2080,18 +1662,10 @@ private fun patchPostTextBridges(
     if (postTextModels.postSocialContext != null &&
         postTextModels.socialProofSubclassDescriptors.isNotEmpty()
     ) {
-        val isSocialProofBridge =
-            resolveBridge(
-                IS_POST_SOCIAL_PROOF_BRIDGE,
-                OBJECT_DESCRIPTOR,
-                "Z",
-                additionalRegisters = 1,
-                replaceBody = true,
-            )
-        isSocialProofBridge.insertHook(0, relocateBranchTargets = false) {
+        filterClass.patchTimelineBridge(IS_POST_SOCIAL_PROOF_BRIDGE, "Z", locals = 2) { p0 ->
             val work = 0
             val check = 1
-            move(work, isSocialProofBridge.p0Register, OBJECT_DESCRIPTOR)
+            move(work, p0, OBJECT_DESCRIPTOR)
             ifEqz(work, Target.Local(FLAG_FALSE_LABEL))
             checkCast(work, postDescriptor)
             readModelAccessor(postTextModels.postSocialContext, work)
@@ -2108,6 +1682,65 @@ private fun patchPostTextBridges(
             returnValue(work)
         }
     }
+}
+
+private fun Block.emitAuthorGetter(
+    workRegister: Int,
+    authorField: FieldReference,
+    getter: MethodReference,
+    getterReturnType: String,
+    nullLabel: String,
+    convertToString: Boolean,
+) {
+    iget(workRegister, workRegister, authorField)
+    ifEqz(workRegister, Target.Local(nullLabel))
+    checkCast(workRegister, authorField.type)
+    invokeInterface(getter, workRegister)
+    moveResult(workRegister, getterReturnType)
+    if (convertToString) {
+        ifEqz(workRegister, Target.Local(nullLabel))
+        invokeVirtual(methodReference(OBJECT_TO_STRING_DESCRIPTOR), workRegister)
+        moveResult(workRegister, STRING_DESCRIPTOR)
+    }
+}
+
+/**
+ * Unwraps `UrtTimelinePost` through `ContextualPost` (checking `rePostedPost.quotedPost ?:
+ * contextualPost.quotedPost`), checks `instance-of ContextualPost`, and leaves the level-1 quoted
+ * `ContextualPost` in [workRegister], jumping to [nullLabel] if absent or not `ContextualPost`.
+ */
+private fun Block.readQuotedContextualPost(
+    receiverRegister: Int,
+    workRegister: Int,
+    typeCheckRegister: Int,
+    contextualRegister: Int,
+    postDescriptor: String,
+    postTextModels: ResolvedPostTextModels,
+    checkDirectLabel: String,
+    checkTypeLabel: String,
+    nullLabel: String,
+) {
+    move(workRegister, receiverRegister, OBJECT_DESCRIPTOR)
+    ifEqz(workRegister, Target.Local(nullLabel))
+    checkCast(workRegister, postDescriptor)
+    iget(workRegister, workRegister, postTextModels.postResultField)
+    instanceOf(typeCheckRegister, workRegister, postTextModels.contextualPostDescriptor)
+    ifEqz(typeCheckRegister, Target.Local(nullLabel))
+    checkCast(workRegister, postTextModels.contextualPostDescriptor)
+    move(contextualRegister, workRegister, OBJECT_DESCRIPTOR)
+    readModelAccessor(postTextModels.contextualRepostedPost, workRegister)
+    ifEqz(workRegister, Target.Local(checkDirectLabel))
+    checkCast(workRegister, postTextModels.repostedPostDescriptor)
+    readModelAccessor(postTextModels.repostedQuotedPost, workRegister)
+    ifNez(workRegister, Target.Local(checkTypeLabel))
+    label(checkDirectLabel)
+    move(workRegister, contextualRegister, OBJECT_DESCRIPTOR)
+    readModelAccessor(postTextModels.contextualQuotedPost, workRegister)
+    ifEqz(workRegister, Target.Local(nullLabel))
+    label(checkTypeLabel)
+    instanceOf(typeCheckRegister, workRegister, postTextModels.contextualPostDescriptor)
+    ifEqz(typeCheckRegister, Target.Local(nullLabel))
+    checkCast(workRegister, postTextModels.contextualPostDescriptor)
 }
 
 /**
@@ -2144,21 +1777,4 @@ private fun Block.readEffectiveCanonicalPost(
     ifEqz(workRegister, Target.Local(noContextualResultLabel))
     label(EFFECTIVE_HAVE_CANONICAL_LABEL)
     checkCast(workRegister, postTextModels.canonicalPostDescriptor)
-}
-
-/**
- * Emits the model read the previous smali strings described: the generated getter when the model
- * exposes one, otherwise a direct field access.
- */
-private fun Block.readModelAccessor(
-    accessor: ModelFieldAccessor,
-    register: Int,
-) {
-    val getter = accessor.getter
-    if (getter == null) {
-        iget(register, register, accessor.field)
-        return
-    }
-    invokeVirtual(getter, register)
-    moveResult(register, accessor.field.type)
 }

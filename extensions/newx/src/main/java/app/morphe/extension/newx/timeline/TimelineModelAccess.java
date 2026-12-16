@@ -226,6 +226,10 @@ abstract class TimelineModelAccess {
         return null;
     }
 
+    Object getNestedQuotedCanonicalPost(Object post) {
+        return null;
+    }
+
     String getCanonicalPostText(Object canonicalPost) {
         return null;
     }

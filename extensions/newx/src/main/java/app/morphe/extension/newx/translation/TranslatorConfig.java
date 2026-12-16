@@ -22,7 +22,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 import app.morphe.extension.newx.settings.NewXLogger;
 import app.morphe.extension.shared.settings.StringSetting;
@@ -39,8 +38,6 @@ public final class TranslatorConfig {
     private static final String CUSTOM_PROVIDERS_KEY = "newx.translation.custom_providers";
     // Kept out of settings export so API keys never end up in a backup file.
     private static final String CUSTOM_PROVIDER_KEYS_KEY = "newx.translation.custom_provider_keys";
-    private static final Pattern NON_CONTENT_TOKENS =
-            Pattern.compile("https?://\\S+|@[A-Za-z0-9_]+");
     private static final String[][] TARGET_LANGUAGES = {
             {"", "Device language"},
             {"af", "Afrikaans"},
@@ -309,48 +306,44 @@ public final class TranslatorConfig {
     }
 
     public static String normalizeCustomUrl(CustomType type, String url) {
-        String cleanUrl = clean(url).replaceAll("/+$", "");
+        String cleanUrl = stripTrailingSlashes(clean(url));
         if (type == null) return cleanUrl;
         String lower = cleanUrl.toLowerCase(Locale.ROOT);
-        if (type == CustomType.OPENAI) {
-            if (lower.endsWith("/chat/completions")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/chat/completions".length())
-                        .replaceAll("/+$", "");
-            }
-        } else if (type == CustomType.ANTHROPIC) {
-            if (lower.endsWith("/v1/messages")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/v1/messages".length())
-                        .replaceAll("/+$", "");
-            } else if (lower.endsWith("/messages")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/messages".length())
-                        .replaceAll("/+$", "");
-            } else if (lower.endsWith("/v1")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/v1".length())
-                        .replaceAll("/+$", "");
-            }
-        } else if (type == CustomType.GEMINI) {
-            int modelsIndex = lower.indexOf("/v1beta/models");
-            if (modelsIndex >= 0) {
-                cleanUrl = cleanUrl.substring(0, modelsIndex).replaceAll("/+$", "");
-            } else if (lower.endsWith("/v1beta")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/v1beta".length())
-                        .replaceAll("/+$", "");
-            } else if (lower.endsWith("/models")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/models".length())
-                        .replaceAll("/+$", "");
-            }
-        } else if (type == CustomType.LIBRETRANSLATE) {
-            if (lower.endsWith("/translate")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/translate".length())
-                        .replaceAll("/+$", "");
-            }
-        } else if (type == CustomType.LINGVA) {
-            if (lower.endsWith("/api/v1")) {
-                cleanUrl = cleanUrl.substring(0, cleanUrl.length() - "/api/v1".length())
-                        .replaceAll("/+$", "");
+        switch (type) {
+            case OPENAI:
+                return stripTrailingSuffix(cleanUrl, lower, "/chat/completions");
+            case ANTHROPIC:
+                return stripTrailingSuffix(cleanUrl, lower, "/v1/messages", "/messages", "/v1");
+            case GEMINI:
+                int modelsIndex = lower.indexOf("/v1beta/models");
+                if (modelsIndex >= 0) {
+                    return stripTrailingSlashes(cleanUrl.substring(0, modelsIndex));
+                }
+                return stripTrailingSuffix(cleanUrl, lower, "/v1beta", "/models");
+            case LIBRETRANSLATE:
+                return stripTrailingSuffix(cleanUrl, lower, "/translate");
+            case LINGVA:
+                return stripTrailingSuffix(cleanUrl, lower, "/api/v1");
+            default:
+                return cleanUrl;
+        }
+    }
+
+    private static String stripTrailingSlashes(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '/') {
+            end--;
+        }
+        return end == value.length() ? value : value.substring(0, end);
+    }
+
+    private static String stripTrailingSuffix(String value, String lower, String... suffixes) {
+        for (String suffix : suffixes) {
+            if (lower.endsWith(suffix)) {
+                return stripTrailingSlashes(value.substring(0, value.length() - suffix.length()));
             }
         }
-        return cleanUrl;
+        return value;
     }
 
     public static boolean isLocalUrl(String url) {
@@ -553,9 +546,15 @@ public final class TranslatorConfig {
     static Set<String> parseExcludedLanguages(String raw) {
         if (raw == null || raw.trim().isEmpty()) return Collections.emptySet();
         Set<String> result = new LinkedHashSet<>();
-        for (String token : raw.split(",")) {
-            String normalized = normalizeLanguage(token);
+        int start = 0;
+        int len = raw.length();
+        while (start <= len) {
+            int comma = raw.indexOf(',', start);
+            int end = comma < 0 ? len : comma;
+            String normalized = normalizeLanguage(raw.substring(start, end));
             if (normalized != null) result.add(normalized);
+            if (comma < 0) break;
+            start = comma + 1;
         }
         return Collections.unmodifiableSet(result);
     }
@@ -710,11 +709,15 @@ public final class TranslatorConfig {
             Set<String> excludedLanguages
     ) {
         if (text == null || text.trim().isEmpty() || targetLanguage == null) return false;
-        String cleaned = NON_CONTENT_TOKENS.matcher(text).replaceAll(" ");
         Map<Character.UnicodeScript, Integer> counts = new EnumMap<>(Character.UnicodeScript.class);
         int total = 0;
-        for (int index = 0; index < cleaned.length(); ) {
-            int codePoint = cleaned.codePointAt(index);
+        for (int index = 0; index < text.length(); ) {
+            int skipEnd = nonContentTokenEnd(text, index);
+            if (skipEnd > index) {
+                index = skipEnd;
+                continue;
+            }
+            int codePoint = text.codePointAt(index);
             index += Character.charCount(codePoint);
             Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
             if (script == Character.UnicodeScript.COMMON
@@ -948,6 +951,47 @@ public final class TranslatorConfig {
             if (providers.get(index).id.equals(id)) return index;
         }
         return -1;
+    }
+
+    static int nonContentTokenEnd(String text, int index) {
+        int len = text.length();
+        char ch = text.charAt(index);
+        if (ch == 'h') {
+            int afterScheme = -1;
+            if (text.startsWith("https://", index)) {
+                afterScheme = index + 8;
+            } else if (text.startsWith("http://", index)) {
+                afterScheme = index + 7;
+            }
+            if (afterScheme > 0 && afterScheme < len && !isRegexSpace(text.charAt(afterScheme))) {
+                int end = afterScheme + 1;
+                while (end < len && !isRegexSpace(text.charAt(end))) {
+                    end++;
+                }
+                return end;
+            }
+        } else if (ch == '@') {
+            int end = index + 1;
+            if (end < len && isMentionChar(text.charAt(end))) {
+                end++;
+                while (end < len && isMentionChar(text.charAt(end))) {
+                    end++;
+                }
+                return end;
+            }
+        }
+        return -1;
+    }
+
+    static boolean isRegexSpace(char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\u000B' || ch == '\f' || ch == '\r';
+    }
+
+    private static boolean isMentionChar(char ch) {
+        return (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || (ch >= '0' && ch <= '9')
+                || ch == '_';
     }
 
     private static String clean(String value) {

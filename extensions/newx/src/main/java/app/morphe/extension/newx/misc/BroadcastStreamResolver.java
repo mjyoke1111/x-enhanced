@@ -170,13 +170,16 @@ final class BroadcastStreamResolver {
 
         try {
             if (playlistContent != null && playlistContent.contains("#EXT-X-STREAM-INF")) {
-                String[] lines = playlistContent.split("\n");
                 String currentResolution = null;
                 int currentBitrate = 0;
                 List<VariantEntry> variants = new ArrayList<>();
 
-                for (String rawLine : lines) {
-                    String line = rawLine.trim();
+                int len = playlistContent.length();
+                int lineStart = 0;
+                while (lineStart <= len) {
+                    int nl = playlistContent.indexOf('\n', lineStart);
+                    int lineEnd = nl < 0 ? len : nl;
+                    String line = playlistContent.substring(lineStart, lineEnd).trim();
                     if (line.startsWith("#EXT-X-STREAM-INF:")) {
                         Matcher resMatcher = RESOLUTION_PATTERN.matcher(line);
                         currentResolution = resMatcher.find() ? resMatcher.group(1) : null;
@@ -206,6 +209,8 @@ final class BroadcastStreamResolver {
                         currentResolution = null;
                         currentBitrate = 0;
                     }
+                    if (nl < 0) break;
+                    lineStart = nl + 1;
                 }
 
                 variants.sort((a, b) -> {

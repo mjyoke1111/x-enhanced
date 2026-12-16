@@ -29,7 +29,6 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Pattern;
 
 import kotlin.jvm.functions.Function0;
 
@@ -54,39 +53,13 @@ public final class ArticleTranslator {
     static final int MAX_BATCH_SEGMENTS = 8;
     static final long RETRY_TTL_MS = 30_000L;
 
-    private static final Pattern PARAGRAPH_BREAK = Pattern.compile("\\r?\\n[ \\t\\r]*\\n+");
-
     private static volatile Handler mainHandler;
     private static volatile Object previewEpochState;
     private static final AtomicLong PREVIEW_EPOCH = new AtomicLong();
-    private static final LinkedHashMap<String, Object> ARTICLE_STATES =
-            new LinkedHashMap<String, Object>(32, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Object> eldest) {
-                    return size() > 32;
-                }
-            };
-    private static final LinkedHashMap<String, Object> SUMMARY_STATES =
-            new LinkedHashMap<String, Object>(32, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Object> eldest) {
-                    return size() > 32;
-                }
-            };
-    private static final LinkedHashMap<String, Object> PREVIEW_STATES =
-            new LinkedHashMap<String, Object>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Object> eldest) {
-                    return size() > 128;
-                }
-            };
-    private static final LinkedHashMap<String, Object> ARTICLE_OVERRIDES =
-            new LinkedHashMap<String, Object>(32, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Object> eldest) {
-                    return size() > 64;
-                }
-            };
+    private static final LinkedHashMap<String, Object> ARTICLE_STATES = boundedStateMap(32, 32);
+    private static final LinkedHashMap<String, Object> SUMMARY_STATES = boundedStateMap(32, 32);
+    private static final LinkedHashMap<String, Object> PREVIEW_STATES = boundedStateMap(64, 128);
+    private static final LinkedHashMap<String, Object> ARTICLE_OVERRIDES = boundedStateMap(32, 64);
     private static final ConcurrentHashMap<String, Boolean> ARTICLE_OVERRIDE_VALUES =
             new ConcurrentHashMap<>();
     private static final Set<String> DISMISSED_CHIP_ARTICLES = ConcurrentHashMap.newKeySet();
@@ -124,6 +97,15 @@ public final class ArticleTranslator {
     }
 
     private ArticleTranslator() {
+    }
+
+    private static LinkedHashMap<String, Object> boundedStateMap(int initialCapacity, int maxEntries) {
+        return new LinkedHashMap<String, Object>(initialCapacity, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Object> eldest) {
+                return size() > maxEntries;
+            }
+        };
     }
 
     private static Handler mainHandler() {
@@ -451,11 +433,9 @@ public final class ArticleTranslator {
                 updateToggleChipState(articleId, false, false, true);
                 return original;
             }
-            if (current instanceof FailedEntry failed) {
-                if (System.currentTimeMillis() - failed.failedAtMs < RETRY_TTL_MS) {
-                    updateToggleChipState(articleId, false, false, false);
-                    return original;
-                }
+            if (isCoolingDown(current)) {
+                updateToggleChipState(articleId, false, false, false);
+                return original;
             } else if (current instanceof ArticleSnapshot snapshot && snapshot.translatedContent != null) {
                 if (!snapshot.complete && snapshot.failedAtMs > 0L
                         && System.currentTimeMillis() - snapshot.failedAtMs >= RETRY_TTL_MS) {
@@ -502,10 +482,8 @@ public final class ArticleTranslator {
             Object stateHolder = getOrCreateState(SUMMARY_STATES, stateKey);
             Object current = PostTranslator.readComposeState(stateHolder);
             if (current == ARTICLE_SKIPPED) return originalSummary;
-            if (current instanceof FailedEntry failed) {
-                if (System.currentTimeMillis() - failed.failedAtMs < RETRY_TTL_MS) {
-                    return originalSummary;
-                }
+            if (isCoolingDown(current)) {
+                return originalSummary;
             } else if (current instanceof String translatedSummaryText) {
                 Object translatedSummary = copyArticleSummary(originalSummary, translatedSummaryText);
                 ORIGINAL_SUMMARIES.put(translatedSummary, originalSummary);
@@ -550,10 +528,8 @@ public final class ArticleTranslator {
             Object stateHolder = getOrCreateState(PREVIEW_STATES, stateKey);
             Object current = PostTranslator.readComposeState(stateHolder);
             if (current == ARTICLE_SKIPPED) return article;
-            if (current instanceof FailedEntry failed) {
-                if (System.currentTimeMillis() - failed.failedAtMs < RETRY_TTL_MS) {
-                    return article;
-                }
+            if (isCoolingDown(current)) {
+                return article;
             } else if (current instanceof PreviewCardTranslation ready) {
                 return copyPreviewArticle(article, ready.title, ready.previewText);
             }
@@ -569,6 +545,11 @@ public final class ArticleTranslator {
             NewXLogger.printException(() -> "NewX article preview card auto-translation failed", exception);
             return article;
         }
+    }
+
+    private static boolean isCoolingDown(@Nullable Object state) {
+        return state instanceof FailedEntry failed
+                && System.currentTimeMillis() - failed.failedAtMs < RETRY_TTL_MS;
     }
 
     private static void subscribePreviewEpoch() {
@@ -609,38 +590,26 @@ public final class ArticleTranslator {
         if (!hasTitle && !hasPreview) return null;
 
         boolean probeIsPreview = hasPreview && (!hasTitle || previewText.length() >= title.length());
-        String newTitle = title == null ? "" : title;
-        String newPreview = previewText == null ? "" : previewText;
+        String first = probeIsPreview ? previewText : title;
+        String second = probeIsPreview ? title : previewText;
+        boolean hasSecond = probeIsPreview ? hasTitle : hasPreview;
 
-        if (probeIsPreview) {
-            TranslationResult cachedPreview = TranslationCache.get(provider, null, targetLanguage, previewText);
-            if (cachedPreview == null) return null;
-            newPreview = cachedPreview.text;
-            if (hasTitle) {
-                TranslationResult cachedTitle = cachedPreview.sourceLanguage != null
-                        ? TranslationCache.get(provider, cachedPreview.sourceLanguage, targetLanguage, title)
-                        : null;
-                if (cachedTitle == null) {
-                    cachedTitle = TranslationCache.get(provider, null, targetLanguage, title);
-                }
-                if (cachedTitle == null) return null;
-                newTitle = cachedTitle.text;
+        TranslationResult cachedFirst = TranslationCache.get(provider, null, targetLanguage, first);
+        if (cachedFirst == null) return null;
+        String translatedFirst = cachedFirst.text;
+        String translatedSecond = second == null ? "" : second;
+        if (hasSecond) {
+            TranslationResult cachedSecond = cachedFirst.sourceLanguage != null
+                    ? TranslationCache.get(provider, cachedFirst.sourceLanguage, targetLanguage, second)
+                    : null;
+            if (cachedSecond == null) {
+                cachedSecond = TranslationCache.get(provider, null, targetLanguage, second);
             }
-        } else {
-            TranslationResult cachedTitle = TranslationCache.get(provider, null, targetLanguage, title);
-            if (cachedTitle == null) return null;
-            newTitle = cachedTitle.text;
-            if (hasPreview) {
-                TranslationResult cachedPreview = cachedTitle.sourceLanguage != null
-                        ? TranslationCache.get(provider, cachedTitle.sourceLanguage, targetLanguage, previewText)
-                        : null;
-                if (cachedPreview == null) {
-                    cachedPreview = TranslationCache.get(provider, null, targetLanguage, previewText);
-                }
-                if (cachedPreview == null) return null;
-                newPreview = cachedPreview.text;
-            }
+            if (cachedSecond == null) return null;
+            translatedSecond = cachedSecond.text;
         }
+        String newTitle = probeIsPreview ? translatedSecond : translatedFirst;
+        String newPreview = probeIsPreview ? translatedFirst : translatedSecond;
         return new PreviewCardTranslation(
                 newTitle == null ? "" : newTitle,
                 newPreview == null ? "" : newPreview
@@ -655,19 +624,14 @@ public final class ArticleTranslator {
             TranslationProvider provider,
             String targetLanguage
     ) {
-        if (!IN_FLIGHT.add(stateKey)) return;
-        try {
-            EXECUTOR.execute(() -> translatePreviewCardAsync(
-                    stateKey,
-                    stateHolder,
-                    title,
-                    previewText,
-                    provider,
-                    targetLanguage
-            ));
-        } catch (RejectedExecutionException exception) {
-            IN_FLIGHT.remove(stateKey);
-        }
+        submitInFlight(stateKey, () -> translatePreviewCardAsync(
+                stateKey,
+                stateHolder,
+                title,
+                previewText,
+                provider,
+                targetLanguage
+        ));
     }
 
     private static void translatePreviewCardAsync(
@@ -726,9 +690,7 @@ public final class ArticleTranslator {
                 targetLanguage
         );
         String detected = probeResult.result.sourceLanguage;
-        boolean probeSameOrExcluded = detected != null
-                && (TranslatorConfig.sameTranslationLanguage(detected, targetLanguage)
-                || TranslatorConfig.isLanguageExcluded(detected, excluded));
+        boolean probeSameOrExcluded = isSkippedSourceLanguage(detected, targetLanguage, excluded);
         boolean probeUnchanged = detected == null && normalizedEquals(probeText, probeResult.result.text);
         if (probeSameOrExcluded || probeUnchanged) {
             String otherText = probeIsPreview ? title : previewText;
@@ -743,12 +705,8 @@ public final class ArticleTranslator {
                     targetLanguage
             );
             String otherDetected = otherResult.result.sourceLanguage;
-            if (otherDetected != null
-                    && (TranslatorConfig.sameTranslationLanguage(otherDetected, targetLanguage)
-                    || TranslatorConfig.isLanguageExcluded(otherDetected, excluded))) {
-                return null;
-            }
-            if (otherDetected == null && normalizedEquals(otherText, otherResult.result.text)) {
+            if (isSkippedSourceLanguage(otherDetected, targetLanguage, excluded)
+                    || (otherDetected == null && normalizedEquals(otherText, otherResult.result.text))) {
                 return null;
             }
             String outTitle = probeIsPreview ? otherResult.result.text : (title == null ? "" : title);
@@ -868,6 +826,15 @@ public final class ArticleTranslator {
         }
     }
 
+    private static void submitInFlight(String stateKey, Runnable task) {
+        if (!IN_FLIGHT.add(stateKey)) return;
+        try {
+            EXECUTOR.execute(task);
+        } catch (RejectedExecutionException exception) {
+            IN_FLIGHT.remove(stateKey);
+        }
+    }
+
     private static void startContentTranslationIfNeeded(
             String stateKey,
             Object stateHolder,
@@ -875,18 +842,13 @@ public final class ArticleTranslator {
             TranslationProvider provider,
             String targetLanguage
     ) {
-        if (!IN_FLIGHT.add(stateKey)) return;
-        try {
-            EXECUTOR.execute(() -> translateArticleAsync(
-                    stateKey,
-                    stateHolder,
-                    originalContent,
-                    provider,
-                    targetLanguage
-            ));
-        } catch (RejectedExecutionException exception) {
-            IN_FLIGHT.remove(stateKey);
-        }
+        submitInFlight(stateKey, () -> translateArticleAsync(
+                stateKey,
+                stateHolder,
+                originalContent,
+                provider,
+                targetLanguage
+        ));
     }
 
     private static void startSummaryTranslationIfNeeded(
@@ -896,18 +858,13 @@ public final class ArticleTranslator {
             TranslationProvider provider,
             String targetLanguage
     ) {
-        if (!IN_FLIGHT.add(stateKey)) return;
-        try {
-            EXECUTOR.execute(() -> translateSummaryAsync(
-                    stateKey,
-                    stateHolder,
-                    summaryText,
-                    provider,
-                    targetLanguage
-            ));
-        } catch (RejectedExecutionException exception) {
-            IN_FLIGHT.remove(stateKey);
-        }
+        submitInFlight(stateKey, () -> translateSummaryAsync(
+                stateKey,
+                stateHolder,
+                summaryText,
+                provider,
+                targetLanguage
+        ));
     }
 
     private static void translateSummaryAsync(
@@ -926,13 +883,8 @@ public final class ArticleTranslator {
                     targetLanguage
             );
             String detected = result.result.sourceLanguage;
-            if (detected != null
-                    && (TranslatorConfig.sameTranslationLanguage(detected, targetLanguage)
-                    || TranslatorConfig.isLanguageExcluded(detected, excluded))) {
-                publishState(stateHolder, ARTICLE_SKIPPED);
-                return;
-            }
-            if (detected == null && normalizedEquals(summaryText, result.result.text)) {
+            if (isSkippedSourceLanguage(detected, targetLanguage, excluded)
+                    || (detected == null && normalizedEquals(summaryText, result.result.text))) {
                 publishState(stateHolder, ARTICLE_SKIPPED);
                 return;
             }
@@ -1008,8 +960,7 @@ public final class ArticleTranslator {
             }
 
             Set<String> excluded = TranslatorConfig.shared().excludedLanguages();
-            TranslationProvider activeProvider = initialProvider;
-
+            final TranslationProvider[] providerRef = {initialProvider};
             // Probe the longest non-markdown body block (not title alone) so foreign articles
             // with English titles are never falsely skipped.
             int probeIndex = selectProbeIndex(kinds, texts);
@@ -1017,30 +968,19 @@ public final class ArticleTranslator {
             String probeTranslation;
             String detectedSource;
             if (kinds.get(probeIndex) == SlotKind.MARKDOWN_BLOCK && containsCodeFence(probeText)) {
-                final TranslationProvider[] providerRef = {activeProvider};
                 final String[] detectedRef = {null};
-                probeTranslation = translateMarkdownPreservingCodeFences(probeText, prose -> {
-                    PostTranslator.ProviderTextResult r = PostTranslator.translateTextCachedWithFallback(
-                            providerRef[0], prose, null, targetLanguage
-                    );
-                    providerRef[0] = r.provider;
-                    if (detectedRef[0] == null) detectedRef[0] = r.result.sourceLanguage;
-                    return r.result;
-                });
-                activeProvider = providerRef[0];
+                probeTranslation = translateMarkdownWithFallback(probeText, providerRef, detectedRef, null, targetLanguage);
                 detectedSource = detectedRef[0];
             } else {
                 PostTranslator.ProviderTextResult probeResult = PostTranslator.translateTextCachedWithFallback(
-                        activeProvider, probeText, null, targetLanguage
+                        providerRef[0], probeText, null, targetLanguage
                 );
-                activeProvider = probeResult.provider;
+                providerRef[0] = probeResult.provider;
                 probeTranslation = probeResult.result.text;
                 detectedSource = probeResult.result.sourceLanguage;
             }
 
-            if (detectedSource != null
-                    && (TranslatorConfig.sameTranslationLanguage(detectedSource, targetLanguage)
-                    || TranslatorConfig.isLanguageExcluded(detectedSource, excluded))) {
+            if (isSkippedSourceLanguage(detectedSource, targetLanguage, excluded)) {
                 publishState(stateHolder, ARTICLE_SKIPPED);
                 return;
             }
@@ -1051,17 +991,12 @@ public final class ArticleTranslator {
                     return;
                 }
                 PostTranslator.ProviderTextResult secondProbe = PostTranslator.translateTextCachedWithFallback(
-                        activeProvider, texts.get(secondIndex), null, targetLanguage
+                        providerRef[0], texts.get(secondIndex), null, targetLanguage
                 );
-                activeProvider = secondProbe.provider;
+                providerRef[0] = secondProbe.provider;
                 String secondSource = secondProbe.result.sourceLanguage;
-                if (secondSource != null
-                        && (TranslatorConfig.sameTranslationLanguage(secondSource, targetLanguage)
-                        || TranslatorConfig.isLanguageExcluded(secondSource, excluded))) {
-                    publishState(stateHolder, ARTICLE_SKIPPED);
-                    return;
-                }
-                if (secondSource == null && normalizedEquals(texts.get(secondIndex), secondProbe.result.text)) {
+                if (isSkippedSourceLanguage(secondSource, targetLanguage, excluded)
+                        || (secondSource == null && normalizedEquals(texts.get(secondIndex), secondProbe.result.text))) {
                     publishState(stateHolder, ARTICLE_SKIPPED);
                     return;
                 }
@@ -1071,6 +1006,7 @@ public final class ArticleTranslator {
             } else {
                 translated[probeIndex] = probeTranslation;
             }
+            TranslationProvider activeProvider = providerRef[0];
 
             final String sourceHint = detectedSource;
             // Pre-fill already cached segments before building batches.
@@ -1124,14 +1060,10 @@ public final class ArticleTranslator {
                         && kinds.get(batch.get(0)) == SlotKind.MARKDOWN_BLOCK
                         && containsCodeFence(texts.get(batch.get(0)))) {
                     int idx = batch.get(0);
-                    final TranslationProvider[] providerRef = {activeProvider};
-                    translated[idx] = translateMarkdownPreservingCodeFences(texts.get(idx), prose -> {
-                        PostTranslator.ProviderTextResult r = PostTranslator.translateTextCachedWithFallback(
-                                providerRef[0], prose, sourceHint, targetLanguage
-                        );
-                        providerRef[0] = r.provider;
-                        return r.result;
-                    });
+                    providerRef[0] = activeProvider;
+                    translated[idx] = translateMarkdownWithFallback(
+                            texts.get(idx), providerRef, null, sourceHint, targetLanguage
+                    );
                     activeProvider = providerRef[0];
                 } else if (activeProvider.supportsNativeBatch() && batch.size() > 1) {
                     List<String> batchInputs = new ArrayList<>(batch.size());
@@ -1157,7 +1089,7 @@ public final class ArticleTranslator {
                         );
                     }
                 } else {
-                    final TranslationProvider[] providerRef = {activeProvider};
+                    providerRef[0] = activeProvider;
                     translateBatchInto(
                             batch,
                             texts,
@@ -1214,6 +1146,35 @@ public final class ArticleTranslator {
         } finally {
             IN_FLIGHT.remove(stateKey);
         }
+    }
+
+    private static boolean isSkippedSourceLanguage(
+            @Nullable String source,
+            String targetLanguage,
+            Set<String> excluded
+    ) {
+        return source != null
+                && (TranslatorConfig.sameTranslationLanguage(source, targetLanguage)
+                || TranslatorConfig.isLanguageExcluded(source, excluded));
+    }
+
+    private static String translateMarkdownWithFallback(
+            String markdown,
+            TranslationProvider[] providerRef,
+            @Nullable String[] detectedRef,
+            @Nullable String sourceHint,
+            String targetLanguage
+    ) throws IOException {
+        return translateMarkdownPreservingCodeFences(markdown, prose -> {
+            PostTranslator.ProviderTextResult r = PostTranslator.translateTextCachedWithFallback(
+                    providerRef[0], prose, sourceHint, targetLanguage
+            );
+            providerRef[0] = r.provider;
+            if (detectedRef != null && detectedRef[0] == null) {
+                detectedRef[0] = r.result.sourceLanguage;
+            }
+            return r.result;
+        });
     }
 
     /**
@@ -1316,15 +1277,43 @@ public final class ArticleTranslator {
     }
 
     static boolean containsParagraphBreak(@Nullable String text) {
-        return text != null && PARAGRAPH_BREAK.matcher(text).find();
+        if (text == null || text.indexOf('\n') < 0) return false;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if ((c == '\r' || c == '\n') && paragraphBreakEnd(text, i) > i) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static int paragraphBreakEnd(String text, int index) {
+        int len = text.length();
+        int pos = index;
+        if (pos < len && text.charAt(pos) == '\r') pos++;
+        if (pos >= len || text.charAt(pos) != '\n') return -1;
+        pos++;
+        while (pos < len) {
+            char c = text.charAt(pos);
+            if (c != ' ' && c != '\t' && c != '\r') break;
+            pos++;
+        }
+        if (pos >= len || text.charAt(pos) != '\n') return -1;
+        while (pos < len && text.charAt(pos) == '\n') pos++;
+        return pos;
     }
 
     static boolean containsCodeFence(@Nullable String text) {
         if (text == null || !text.contains("```")) return false;
-        String normalized = text.replace("\r\n", "\n");
-        String[] lines = normalized.split("\n", -1);
-        for (String line : lines) {
-            if (leadingBacktickCount(line) >= 3) return true;
+        int len = text.length();
+        int lineStart = 0;
+        while (lineStart <= len) {
+            int nl = text.indexOf('\n', lineStart);
+            int lineEnd = nl < 0 ? len : nl;
+            if (leadingBacktickCount(text, lineStart, lineEnd) >= 3) return true;
+            if (nl < 0) break;
+            lineStart = nl + 1;
         }
         return false;
     }
@@ -1372,17 +1361,17 @@ public final class ArticleTranslator {
     }
 
     private static List<MarkdownChunk> splitMarkdownCodeFences(String markdown) {
-        String normalized = markdown.replace("\r\n", "\n");
-        String[] lines = normalized.split("\n", -1);
         List<MarkdownChunk> chunks = new ArrayList<>();
         StringBuilder buffer = new StringBuilder();
         boolean inFence = false;
         int openFenceTicks = 0;
 
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
-            String suffix = (i + 1 < lines.length) ? "\n" : "";
-            int ticks = leadingBacktickCount(line);
+        int len = markdown.length();
+        int lineStart = 0;
+        while (lineStart <= len) {
+            int nl = markdown.indexOf('\n', lineStart);
+            int lineEnd = nl < 0 ? len : (nl > lineStart && markdown.charAt(nl - 1) == '\r' ? nl - 1 : nl);
+            int ticks = leadingBacktickCount(markdown, lineStart, lineEnd);
 
             if (!inFence) {
                 if (ticks >= 3) {
@@ -1392,19 +1381,21 @@ public final class ArticleTranslator {
                     }
                     inFence = true;
                     openFenceTicks = ticks;
-                    buffer.append(line).append(suffix);
-                } else {
-                    buffer.append(line).append(suffix);
                 }
+                buffer.append(markdown, lineStart, lineEnd);
+                if (nl >= 0) buffer.append('\n');
             } else {
-                buffer.append(line).append(suffix);
-                if (ticks >= openFenceTicks && isClosingFenceLine(line, ticks)) {
+                buffer.append(markdown, lineStart, lineEnd);
+                if (nl >= 0) buffer.append('\n');
+                if (ticks >= openFenceTicks && isClosingFenceLine(markdown, lineStart, lineEnd, ticks)) {
                     chunks.add(new MarkdownChunk(true, buffer.toString()));
                     buffer.setLength(0);
                     inFence = false;
                     openFenceTicks = 0;
                 }
             }
+            if (nl < 0) break;
+            lineStart = nl + 1;
         }
         if (buffer.length() > 0) {
             chunks.add(new MarkdownChunk(inFence, buffer.toString()));
@@ -1412,27 +1403,27 @@ public final class ArticleTranslator {
         return chunks;
     }
 
-    private static int leadingBacktickCount(String line) {
-        int i = 0;
-        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
+    private static int leadingBacktickCount(String text, int start, int end) {
+        int i = start;
+        while (i < end && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
             i++;
         }
         int count = 0;
-        while (i < line.length() && line.charAt(i) == '`') {
+        while (i < end && text.charAt(i) == '`') {
             count++;
             i++;
         }
         return count;
     }
 
-    private static boolean isClosingFenceLine(String line, int ticks) {
-        int i = 0;
-        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
+    private static boolean isClosingFenceLine(String text, int start, int end, int ticks) {
+        int i = start;
+        while (i < end && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
             i++;
         }
         i += ticks;
-        while (i < line.length()) {
-            if (!Character.isWhitespace(line.charAt(i))) return false;
+        while (i < end) {
+            if (!Character.isWhitespace(text.charAt(i))) return false;
             i++;
         }
         return true;
@@ -1485,13 +1476,35 @@ public final class ArticleTranslator {
 
     static List<String> splitTranslatedParagraphs(String text) {
         if (text == null) return Collections.emptyList();
-        String normalized = text.replace("\r\n", "\n").trim();
+        String normalized = (text.indexOf('\r') >= 0 ? text.replace("\r\n", "\n") : text).trim();
         if (normalized.isEmpty()) return Collections.emptyList();
-        String[] rawParts = normalized.split("\\n\\s*\\n+");
-        List<String> parts = new ArrayList<>(rawParts.length);
-        for (String part : rawParts) {
-            String trimmed = part.trim();
-            if (!trimmed.isEmpty()) parts.add(trimmed);
+        List<String> parts = new ArrayList<>();
+        int len = normalized.length();
+        int partStart = 0;
+        int i = 0;
+        while (i < len) {
+            if (normalized.charAt(i) == '\n') {
+                int j = i + 1;
+                int lastNl = -1;
+                while (j < len && TranslatorConfig.isRegexSpace(normalized.charAt(j))) {
+                    if (normalized.charAt(j) == '\n') lastNl = j;
+                    j++;
+                }
+                if (lastNl >= 0) {
+                    String part = normalized.substring(partStart, i).trim();
+                    if (!part.isEmpty()) parts.add(part);
+                    partStart = lastNl + 1;
+                    i = partStart;
+                    continue;
+                }
+                i = j;
+                continue;
+            }
+            i++;
+        }
+        if (partStart < len) {
+            String tail = normalized.substring(partStart).trim();
+            if (!tail.isEmpty()) parts.add(tail);
         }
         return parts;
     }
@@ -1583,9 +1596,72 @@ public final class ArticleTranslator {
 
     static boolean normalizedEquals(@Nullable String left, @Nullable String right) {
         if (left == null || right == null) return false;
-        String a = left.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
-        String b = right.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
-        return a.equals(b);
+        if (NewXUtils.isAscii(left) && NewXUtils.isAscii(right)) {
+            return asciiNormalizedEquals(left, right);
+        }
+        return collapseWhitespace(left).toLowerCase(Locale.ROOT)
+                .equals(collapseWhitespace(right).toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean asciiNormalizedEquals(String left, String right) {
+        int i = 0;
+        int j = 0;
+        int leftEnd = left.length();
+        int rightEnd = right.length();
+        while (i < leftEnd && left.charAt(i) <= ' ') i++;
+        while (leftEnd > i && left.charAt(leftEnd - 1) <= ' ') leftEnd--;
+        while (j < rightEnd && right.charAt(j) <= ' ') j++;
+        while (rightEnd > j && right.charAt(rightEnd - 1) <= ' ') rightEnd--;
+        while (i < leftEnd && j < rightEnd) {
+            char lc = left.charAt(i);
+            char rc = right.charAt(j);
+            boolean lSpace = TranslatorConfig.isRegexSpace(lc);
+            boolean rSpace = TranslatorConfig.isRegexSpace(rc);
+            if (lSpace || rSpace) {
+                if (lSpace != rSpace) return false;
+                while (i < leftEnd && TranslatorConfig.isRegexSpace(left.charAt(i))) i++;
+                while (j < rightEnd && TranslatorConfig.isRegexSpace(right.charAt(j))) j++;
+                continue;
+            }
+            if (lc >= 'A' && lc <= 'Z') lc += 'a' - 'A';
+            if (rc >= 'A' && rc <= 'Z') rc += 'a' - 'A';
+            if (lc != rc) return false;
+            i++;
+            j++;
+        }
+        return i == leftEnd && j == rightEnd;
+    }
+
+    private static String collapseWhitespace(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && value.charAt(start) <= ' ') start++;
+        while (end > start && value.charAt(end - 1) <= ' ') end--;
+        StringBuilder sb = null;
+        int i = start;
+        while (i < end) {
+            char c = value.charAt(i);
+            if (TranslatorConfig.isRegexSpace(c)) {
+                int runEnd = i + 1;
+                while (runEnd < end && TranslatorConfig.isRegexSpace(value.charAt(runEnd))) {
+                    runEnd++;
+                }
+                if (runEnd - i > 1 || c != ' ') {
+                    if (sb == null) {
+                        sb = new StringBuilder(end - start);
+                        sb.append(value, start, i);
+                    }
+                    sb.append(' ');
+                } else if (sb != null) {
+                    sb.append(' ');
+                }
+                i = runEnd;
+            } else {
+                if (sb != null) sb.append(c);
+                i++;
+            }
+        }
+        return sb != null ? sb.toString() : value.substring(start, end);
     }
 
     // Patch-time bridges replaced with typed field reads and model constructors.

@@ -6,6 +6,7 @@
 
 package app.crimera.patches.newx.misc.videoplayer
 
+import app.crimera.bytecode.Block
 import app.crimera.bytecode.RegisterLimit
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
@@ -141,6 +142,35 @@ private const val RESOLVE_AUTO_ENTER_PIP_METHOD =
 private const val RESOLVE_PIP_USER_LEAVE_SDK_INT_METHOD =
     "$VIDEO_PLAYER_SETTINGS_DESCRIPTOR->resolvePipUserLeaveSdkInt(I)I"
 
+private fun toStringFingerprint(scope: String, prefix: String): Fingerprint =
+    Fingerprint(
+        definingClass = scope,
+        name = "toString",
+        returnType = STRING_DESCRIPTOR,
+        parameters = emptyList(),
+        filters = listOf(string(prefix)),
+    )
+
+private fun featureSwitchAccessorFingerprint(
+    methodName: String,
+    valueType: String,
+): Fingerprint =
+    Fingerprint(
+        definingClass = "Lcom/x/featureswitches/",
+        returnType = valueType,
+        parameters = listOf(STRING_DESCRIPTOR, valueType),
+        filters =
+            listOf(
+                methodCall(
+                    opcode = Opcode.INVOKE_STATIC,
+                    definingClass = FEATURE_SWITCH_STORE_DESCRIPTOR,
+                    name = methodName,
+                    parameters = listOf(STRING_DESCRIPTOR, valueType),
+                    returnType = valueType,
+                ),
+            ),
+    )
+
 private object PersistentVideoSettingsInitFingerprint : Fingerprint(
     definingClass = PERSISTENT_SETTINGS_SCOPE,
     name = "<init>",
@@ -149,38 +179,6 @@ private object PersistentVideoSettingsInitFingerprint : Fingerprint(
         listOf(
             string(SPEED_PREF_KEY),
             string(QUALITY_PREF_KEY),
-        ),
-)
-
-private object HookedBooleanFeatureSwitchAccessorFingerprint : Fingerprint(
-    definingClass = "Lcom/x/featureswitches/",
-    returnType = "Z",
-    parameters = listOf(STRING_DESCRIPTOR, "Z"),
-    filters =
-        listOf(
-            methodCall(
-                opcode = Opcode.INVOKE_STATIC,
-                definingClass = FEATURE_SWITCH_STORE_DESCRIPTOR,
-                name = "resolveBoolean",
-                parameters = listOf(STRING_DESCRIPTOR, "Z"),
-                returnType = "Z",
-            ),
-        ),
-)
-
-private object HookedStringFeatureSwitchAccessorFingerprint : Fingerprint(
-    definingClass = "Lcom/x/featureswitches/",
-    returnType = STRING_DESCRIPTOR,
-    parameters = listOf(STRING_DESCRIPTOR, STRING_DESCRIPTOR),
-    filters =
-        listOf(
-            methodCall(
-                opcode = Opcode.INVOKE_STATIC,
-                definingClass = FEATURE_SWITCH_STORE_DESCRIPTOR,
-                name = "resolveString",
-                parameters = listOf(STRING_DESCRIPTOR, STRING_DESCRIPTOR),
-                returnType = STRING_DESCRIPTOR,
-            ),
         ),
 )
 
@@ -235,21 +233,11 @@ private object OverlayVisibilityAutoHideTimerFingerprint : Fingerprint(
     },
 )
 
-private object VideoDoubleTapLikedToStringFingerprint : Fingerprint(
-    definingClass = VIDEO_TAB_SCOPE,
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string(VIDEO_DOUBLE_TAP_LIKED_STRING)),
-)
+private val VideoDoubleTapLikedToStringFingerprint =
+    toStringFingerprint(VIDEO_TAB_SCOPE, VIDEO_DOUBLE_TAP_LIKED_STRING)
 
-private object DoubleTapLikeFlightToStringFingerprint : Fingerprint(
-    definingClass = VIDEO_TAB_SCOPE,
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string(DOUBLE_TAP_LIKE_FLIGHT_PREFIX)),
-)
+private val DoubleTapLikeFlightToStringFingerprint =
+    toStringFingerprint(VIDEO_TAB_SCOPE, DOUBLE_TAP_LIKE_FLIGHT_PREFIX)
 
 private object DefaultPipModeControllerInitFingerprint : Fingerprint(
     definingClass = MEDIA_PLAYBACK_PIP_SCOPE,
@@ -264,13 +252,8 @@ private object DefaultPipModeControllerInitFingerprint : Fingerprint(
     },
 )
 
-private object PipModeParamsToStringFingerprint : Fingerprint(
-    definingClass = MEDIA_PLAYBACK_PIP_SCOPE,
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string(PIP_MODE_PARAMS_TO_STRING_PREFIX)),
-)
+private val PipModeParamsToStringFingerprint =
+    toStringFingerprint(MEDIA_PLAYBACK_PIP_SCOPE, PIP_MODE_PARAMS_TO_STRING_PREFIX)
 
 private data class QualityHookSite(
     val insertIndex: Int,
@@ -541,114 +524,21 @@ val newXVideoPlayerEnhancementsPatch =
             }
 
             // Hook FeatureFlagPatch's boolean accessors for video player toggles.
-            val booleanAccessors =
-                HookedBooleanFeatureSwitchAccessorFingerprint.scopedMatchAllOrNull().orEmpty()
-            if (booleanAccessors.isEmpty()) {
-                throw PatchException(
-                    "Expected at least one hooked NewX boolean feature-switch accessor",
-                )
-            }
-            booleanAccessors.forEach { match ->
-                val accessorMethod = match.method
-                val callIndices =
-                    accessorMethod.instructions.indices
-                        .filter { index ->
-                            val instruction = accessorMethod.instructions[index]
-                            instruction.opcode == Opcode.INVOKE_STATIC &&
-                                instruction.getReference<MethodReference>()?.let { ref ->
-                                    ref.definingClass == FEATURE_SWITCH_STORE_DESCRIPTOR &&
-                                        ref.name == "resolveBoolean" &&
-                                        ref.returnType == "Z" &&
-                                        ref.parameterTypes.map(CharSequence::toString) ==
-                                        listOf(STRING_DESCRIPTOR, "Z")
-                                } == true
-                        }
-                        .asReversed()
-                if (callIndices.isEmpty()) {
-                    throw PatchException(
-                        "No FeatureSwitchStore.resolveBoolean calls found in $accessorMethod",
-                    )
-                }
-                callIndices.forEach { callIndex ->
-                    val call =
-                        accessorMethod.instructions[callIndex] as? FiveRegisterInstruction
-                            ?: throw PatchException(
-                                "Unexpected FeatureSwitchStore.resolveBoolean invoke format at " +
-                                    "$callIndex in $accessorMethod",
-                            )
-                    val keyRegister = call.registerC
-                    val valueRegister = call.registerD
-                    accessorMethod.insertHook(
-                        index = callIndex,
-                        relocateBranchTargets = true,
-                    ) {
-                        invokeStatic(
-                            methodReference(RESOLVE_BOOLEAN_FLAG_METHOD),
-                            keyRegister,
-                            valueRegister,
-                        )
-                        moveResult(valueRegister, "Z")
-                    }
-                }
-            }
+            hookFeatureSwitchAccessors(
+                storeMethodName = "resolveBoolean",
+                valueType = "Z",
+                hookDescriptor = RESOLVE_BOOLEAN_FLAG_METHOD,
+                kindLabel = "boolean",
+            )
 
             // Hook FeatureFlagPatch's string accessors for xlite_video_playback_speed_reset_variant.
-            val stringAccessors =
-                HookedStringFeatureSwitchAccessorFingerprint.scopedMatchAllOrNull().orEmpty()
-            if (stringAccessors.isEmpty()) {
-                throw PatchException(
-                    "Expected at least one hooked NewX string feature-switch accessor",
-                )
-            }
-            stringAccessors.forEach { match ->
-                val accessorMethod = match.method
-                val callIndices =
-                    accessorMethod.instructions.indices
-                        .filter { index ->
-                            val instruction = accessorMethod.instructions[index]
-                            instruction.opcode == Opcode.INVOKE_STATIC &&
-                                instruction.getReference<MethodReference>()?.let { ref ->
-                                    ref.definingClass == FEATURE_SWITCH_STORE_DESCRIPTOR &&
-                                        ref.name == "resolveString" &&
-                                        ref.returnType == STRING_DESCRIPTOR &&
-                                        ref.parameterTypes.map(CharSequence::toString) ==
-                                        listOf(STRING_DESCRIPTOR, STRING_DESCRIPTOR)
-                                } == true
-                        }
-                        .asReversed()
-                if (callIndices.isEmpty()) {
-                    throw PatchException(
-                        "No FeatureSwitchStore.resolveString calls found in $accessorMethod",
-                    )
-                }
-                callIndices.forEach { callIndex ->
-                    val call =
-                        accessorMethod.instructions[callIndex] as? FiveRegisterInstruction
-                            ?: throw PatchException(
-                                "Unexpected FeatureSwitchStore.resolveString invoke format at " +
-                                    "$callIndex in $accessorMethod",
-                            )
-                    val keyRegister = call.registerC
-                    val valueRegister = call.registerD
-                    if (keyRegister == valueRegister) {
-                        throw PatchException(
-                            "FeatureSwitchStore.resolveString aliases key and value register v$keyRegister " +
-                                "at $callIndex in $accessorMethod",
-                        )
-                    }
-                    accessorMethod.insertHook(
-                        index = callIndex,
-                        relocateBranchTargets = true,
-                    ) {
-                        invokeStatic(
-                            methodReference(RESOLVE_STRING_FLAG_METHOD),
-                            keyRegister,
-                            valueRegister,
-                        )
-                        moveResult(valueRegister, STRING_DESCRIPTOR)
-                    }
-                }
-            }
+            hookFeatureSwitchAccessors(
+                storeMethodName = "resolveString",
+                valueType = STRING_DESCRIPTOR,
+                hookDescriptor = RESOLVE_STRING_FLAG_METHOD,
+                kindLabel = "string",
+                rejectAliasedRegisters = true,
+            )
 
             // Feature 1: Video overlay auto-hide timer (alpha fade + visibility MutableState coroutines).
             patchOverlayAutoHideTimers()
@@ -660,6 +550,73 @@ val newXVideoPlayerEnhancementsPatch =
             patchForcePip()
         }
     }
+
+private fun hookFeatureSwitchAccessors(
+    storeMethodName: String,
+    valueType: String,
+    hookDescriptor: String,
+    kindLabel: String,
+    rejectAliasedRegisters: Boolean = false,
+) {
+    val accessors =
+        featureSwitchAccessorFingerprint(storeMethodName, valueType)
+            .scopedMatchAllOrNull()
+            .orEmpty()
+    if (accessors.isEmpty()) {
+        throw PatchException(
+            "Expected at least one hooked NewX $kindLabel feature-switch accessor",
+        )
+    }
+    accessors.forEach { match ->
+        val accessorMethod = match.method
+        val callIndices =
+            accessorMethod.instructions.indices
+                .filter { index ->
+                    val instruction = accessorMethod.instructions[index]
+                    instruction.opcode == Opcode.INVOKE_STATIC &&
+                        instruction.getReference<MethodReference>()?.let { ref ->
+                            ref.definingClass == FEATURE_SWITCH_STORE_DESCRIPTOR &&
+                                ref.name == storeMethodName &&
+                                ref.returnType == valueType &&
+                                ref.parameterTypes.map(CharSequence::toString) ==
+                                listOf(STRING_DESCRIPTOR, valueType)
+                        } == true
+                }
+                .asReversed()
+        if (callIndices.isEmpty()) {
+            throw PatchException(
+                "No FeatureSwitchStore.$storeMethodName calls found in $accessorMethod",
+            )
+        }
+        callIndices.forEach { callIndex ->
+            val call =
+                accessorMethod.instructions[callIndex] as? FiveRegisterInstruction
+                    ?: throw PatchException(
+                        "Unexpected FeatureSwitchStore.$storeMethodName invoke format at " +
+                            "$callIndex in $accessorMethod",
+                    )
+            val keyRegister = call.registerC
+            val valueRegister = call.registerD
+            if (rejectAliasedRegisters && keyRegister == valueRegister) {
+                throw PatchException(
+                    "FeatureSwitchStore.$storeMethodName aliases key and value register " +
+                        "v$keyRegister at $callIndex in $accessorMethod",
+                )
+            }
+            accessorMethod.insertHook(
+                index = callIndex,
+                relocateBranchTargets = true,
+            ) {
+                invokeStatic(
+                    methodReference(hookDescriptor),
+                    keyRegister,
+                    valueRegister,
+                )
+                moveResult(valueRegister, valueType)
+            }
+        }
+    }
+}
 
 private fun patchOverlayAutoHideTimers() {
     val alphaTimerMethod =
@@ -998,14 +955,7 @@ internal fun MutableMethod.insertOverlayAutoHideHook(
         moveResult(resolvedReg, "I")
         ifEqz(resolvedReg, Target.Original)
         ifLtz(resolvedReg, Target.Local(ABORT_AUTO_HIDE_LABEL))
-        val unitArg =
-            if (site.unitRegister <= 15) {
-                site.unitRegister
-            } else {
-                scratchRegister(RegisterLimit.FOUR_BIT).also {
-                    move(it, site.unitRegister, DURATION_UNIT_DESCRIPTOR)
-                }
-            }
+        val unitArg = stageFourBit(site.unitRegister, DURATION_UNIT_DESCRIPTOR)
         invokeStatic(site.durationMethod, resolvedReg, unitArg)
         moveResult(site.durationRegister, "J")
         goto(Target.AfterOriginal(2))
@@ -1240,22 +1190,8 @@ internal fun MutableMethod.insertPipAutoEnterHook(
         excludedRegisters = listOf(site.autoEnterRegister, site.pipParamsRegister),
         relocateBranchTargets = true,
     ) {
-        val autoEnterArg =
-            if (site.autoEnterRegister <= 15) {
-                site.autoEnterRegister
-            } else {
-                scratchRegister(RegisterLimit.FOUR_BIT).also {
-                    move(it, site.autoEnterRegister, "Z")
-                }
-            }
-        val paramsArg =
-            if (site.pipParamsRegister <= 15) {
-                site.pipParamsRegister
-            } else {
-                scratchRegister(RegisterLimit.FOUR_BIT).also {
-                    move(it, site.pipParamsRegister, OBJECT_DESCRIPTOR)
-                }
-            }
+        val autoEnterArg = stageFourBit(site.autoEnterRegister, "Z")
+        val paramsArg = stageFourBit(site.pipParamsRegister, OBJECT_DESCRIPTOR)
         invokeStatic(
             methodReference(RESOLVE_AUTO_ENTER_PIP_METHOD),
             autoEnterArg,
@@ -1314,14 +1250,7 @@ internal fun MutableMethod.insertPipUserLeaveSdkHook(
         excludedRegisters = listOf(site.sdkRegister),
         relocateBranchTargets = false,
     ) {
-        val sdkArg =
-            if (site.sdkRegister <= 15) {
-                site.sdkRegister
-            } else {
-                scratchRegister(RegisterLimit.FOUR_BIT).also {
-                    move(it, site.sdkRegister, "I")
-                }
-            }
+        val sdkArg = stageFourBit(site.sdkRegister, "I")
         invokeStatic(
             methodReference(RESOLVE_PIP_USER_LEAVE_SDK_INT_METHOD),
             sdkArg,
@@ -1341,6 +1270,15 @@ private fun MutableMethod.insertQualityHook(
         moveResult(site.heightRegister, "I")
     }
 }
+
+private fun Block.stageFourBit(register: Int, type: String): Int =
+    if (register <= 15) {
+        register
+    } else {
+        scratchRegister(RegisterLimit.FOUR_BIT).also {
+            move(it, register, type)
+        }
+    }
 
 private fun MutableMethod.insertSpeedHook(
     site: SpeedHookSite,

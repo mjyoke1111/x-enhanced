@@ -22,6 +22,8 @@ import app.morphe.extension.newx.settings.NewXLogger;
  * X's {@code TextEntity} contract so Compose {@code AnnotatedString} rendering never throws.
  */
 public final class PostEntitySpanner {
+    static volatile FlatEntitySpannerForTest flatEntitySpannerForTest;
+
     private static final int PRIORITY_EXPLICIT_URL = 5;
     private static final int PRIORITY_DISPLAY_URL = 4;
     private static final int PRIORITY_MENTION = 3;
@@ -89,6 +91,35 @@ public final class PostEntitySpanner {
         } catch (Throwable throwable) {
             NewXLogger.printException(() -> "Failed to re-span translated post entities; falling back to empty", throwable);
             return createEmptyPostEntityList();
+        }
+    }
+
+    /**
+     * Scans {@code translatedText} and builds a flat {@code List<TextEntity>} suitable for X's
+     * immersive video player text composable. Always fails soft to an empty list on any error.
+     */
+    public static List<?> respanFlatEntities(
+            @Nullable String translatedText,
+            @Nullable List<?> originalFlatEntities
+    ) {
+        if (translatedText == null || translatedText.isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            FlatEntitySpannerForTest testSpanner = flatEntitySpannerForTest;
+            if (testSpanner != null) {
+                List<?> built = testSpanner.respan(translatedText, originalFlatEntities);
+                return built != null ? built : Collections.emptyList();
+            }
+            Object postEntityList = respanEntityList(translatedText, null);
+            if (postEntityList == null) {
+                return Collections.emptyList();
+            }
+            List<?> all = readAllEntities(postEntityList);
+            return all != null ? all : Collections.emptyList();
+        } catch (Throwable throwable) {
+            NewXLogger.printException(() -> "Failed to re-span flat post entities; falling back to empty", throwable);
+            return Collections.emptyList();
         }
     }
 
@@ -538,6 +569,15 @@ public final class PostEntitySpanner {
             List<?> cashtags
     ) {
         throw new IllegalStateException("Unpatched entity spanner bridge");
+    }
+
+    private static List<?> readAllEntities(@Nullable Object postEntityList) {
+        throw new IllegalStateException("Unpatched PostEntitySpanner.readAllEntities bridge");
+    }
+
+    @FunctionalInterface
+    interface FlatEntitySpannerForTest {
+        List<?> respan(String translatedText, @Nullable List<?> originalFlatEntities);
     }
 
     private enum CandidateKind {

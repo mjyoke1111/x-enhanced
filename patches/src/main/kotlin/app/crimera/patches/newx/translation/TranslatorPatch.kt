@@ -287,8 +287,9 @@ val newXTranslatorPatch =
     patch(
         name = "NewX: Translator",
         description = "Adds a Translate post-menu option and optional inline/auto translation across timelines, replies, " +
-            "quoted posts, X Articles, Community Notes, bios, and notifications with free or custom translators " +
-            "(Google, Bing, Lingva, FxTwitter, OpenAI-compatible, Anthropic, Gemini, DeepL, DeepLX, LibreTranslate).",
+            "quoted posts, nested quoted posts, video captions, X Articles, Community Notes, bios, and notifications " +
+            "with free or custom translators (Google, Bing, Lingva, FxTwitter, OpenAI-compatible, Anthropic, Gemini, " +
+            "DeepL, DeepLX, LibreTranslate).",
     ) {
         unsupportedOnMount()
         compatibleWith(COMPATIBILITY_NEW_X)
@@ -370,6 +371,18 @@ val newXTranslatorPatch =
                         order = 396,
                         defaultValue = true,
                     )
+                    toggle(
+                        id = "newx.translation.nested_quoted_auto",
+                        strings = settingStrings("piko_newx_translation_nested_quoted_auto"),
+                        order = 397,
+                        defaultValue = true,
+                    )
+                    toggle(
+                        id = "newx.translation.video_auto",
+                        strings = settingStrings("piko_newx_translation_video_auto"),
+                        order = 399,
+                        defaultValue = true,
+                    )
                     customScreen(
                         id = "newx.translation.translator",
                         strings = settingStrings("piko_newx_translation_translator"),
@@ -409,6 +422,8 @@ val newXTranslatorPatch =
             patchAutoTranslateSurfaces(timelineComposeMethod)
             patchArticleAutoTranslation()
             patchQuotedPostAutoTranslation()
+            patchNestedQuotedPostAutoTranslation()
+            patchVideoCaptionAutoTranslation()
         }
     }
 
@@ -606,20 +621,11 @@ private fun patchDisplayTextBridges(
         NO_NOTE_TRANSLATION_ENTITIES_LABEL,
     )
 
-    fun fieldBridge(name: String, owner: String, field: FieldReference, returnType: String) {
-        val bridge = extensionClass.requireBridge(name, OBJECT_DESCRIPTOR, returnType)
-        bridge.patchBridge {
-            val value = bridge.p0Register
-            checkCast(value, owner)
-            iget(value, value, field)
-            if (returnType == "I") returnValue(value) else returnObject(value)
-        }
-    }
-    fieldBridge("readRangeStart", rangeMatch.originalClassDef.type, rangeStartField, "I")
-    fieldBridge("readRangeEnd", rangeMatch.originalClassDef.type, rangeEndField, "I")
-    fieldBridge("readUrlEntities", entityListMatch.originalClassDef.type, urlsField, LIST_DESCRIPTOR)
-    fieldBridge("readUrlEntityUrl", urlEntityMatch.originalClassDef.type, urlField, STRING_DESCRIPTOR)
-    fieldBridge("readUrlEntityDisplayUrl", urlEntityMatch.originalClassDef.type, displayUrlField, STRING_DESCRIPTOR)
+    extensionClass.patchFieldBridge("readRangeStart", rangeMatch.originalClassDef.type, rangeStartField, "I")
+    extensionClass.patchFieldBridge("readRangeEnd", rangeMatch.originalClassDef.type, rangeEndField, "I")
+    extensionClass.patchFieldBridge("readUrlEntities", entityListMatch.originalClassDef.type, urlsField, LIST_DESCRIPTOR)
+    extensionClass.patchFieldBridge("readUrlEntityUrl", urlEntityMatch.originalClassDef.type, urlField, STRING_DESCRIPTOR)
+    extensionClass.patchFieldBridge("readUrlEntityDisplayUrl", urlEntityMatch.originalClassDef.type, displayUrlField, STRING_DESCRIPTOR)
 }
 
 /**
@@ -1116,13 +1122,7 @@ private fun patchTranslationBridges(path: ResolvedTranslationPath) {
         }
     }
     modelStringBridge("readText", path.modelTextGetter)
-    val readPostModel = extensionClass.requireBridge("readPostModel", OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
-    readPostModel.patchBridge {
-        val value = readPostModel.p0Register
-        checkCast(value, path.presenterDescriptor)
-        iget(value, value, path.presenterModelField)
-        returnObject(value)
-    }
+    extensionClass.patchFieldBridge("readPostModel", path.presenterDescriptor, path.presenterModelField, OBJECT_DESCRIPTOR)
     modelStringBridge("readSourceLanguage", path.modelSourceGetter)
 
     fun directModelStringBridge(name: String, getter: ResolvedGetter) {
@@ -1147,52 +1147,35 @@ private fun patchTranslationBridges(path: ResolvedTranslationPath) {
         returnObject(value)
     }
 
-    val readModelPollChoices = extensionClass.requireBridge("readModelPollChoices", OBJECT_DESCRIPTOR, LIST_DESCRIPTOR)
-    readModelPollChoices.patchBridge {
-        val card = readModelPollChoices.p0Register
-        checkCast(card, path.modelCardGetter.reference.definingClass)
-        invokeGetter(path.modelCardGetter, card)
-        moveResult(card, path.modelCardGetter.reference.returnType)
-        ifEqz(card, Target.Local(NO_MODEL_POLL_LABEL))
-        invokeGetter(path.cardBindingsGetter, card)
-        moveResult(card, MAP_DESCRIPTOR)
-        invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$POLL_CHOICES_METHOD"), card)
-        moveResult(card, LIST_DESCRIPTOR)
-        returnObject(card)
-        label(NO_MODEL_POLL_LABEL)
-        constInt(card, 0)
-        invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$POLL_CHOICES_METHOD"), card)
-        moveResult(card, LIST_DESCRIPTOR)
-        returnObject(card)
+    fun pollChoicesBridge(name: String, nullLabel: String, fromPresenter: Boolean) {
+        val bridge = extensionClass.requireBridge(name, OBJECT_DESCRIPTOR, LIST_DESCRIPTOR)
+        bridge.patchBridge {
+            val card = bridge.p0Register
+            if (fromPresenter) {
+                checkCast(card, path.presenterDescriptor)
+                iget(card, card, path.presenterModelField)
+            } else {
+                checkCast(card, path.modelCardGetter.reference.definingClass)
+            }
+            invokeGetter(path.modelCardGetter, card)
+            moveResult(card, path.modelCardGetter.reference.returnType)
+            ifEqz(card, Target.Local(nullLabel))
+            invokeGetter(path.cardBindingsGetter, card)
+            moveResult(card, MAP_DESCRIPTOR)
+            invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$POLL_CHOICES_METHOD"), card)
+            moveResult(card, LIST_DESCRIPTOR)
+            returnObject(card)
+            label(nullLabel)
+            constInt(card, 0)
+            invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$POLL_CHOICES_METHOD"), card)
+            moveResult(card, LIST_DESCRIPTOR)
+            returnObject(card)
+        }
     }
+    pollChoicesBridge("readModelPollChoices", NO_MODEL_POLL_LABEL, fromPresenter = false)
+    pollChoicesBridge("readPollChoices", NO_POLL_LABEL, fromPresenter = true)
 
-    val readPollChoices = extensionClass.requireBridge("readPollChoices", OBJECT_DESCRIPTOR, LIST_DESCRIPTOR)
-    readPollChoices.patchBridge {
-        val card = readPollChoices.p0Register
-        checkCast(card, path.presenterDescriptor)
-        iget(card, card, path.presenterModelField)
-        invokeGetter(path.modelCardGetter, card)
-        moveResult(card, path.modelCardGetter.reference.returnType)
-        ifEqz(card, Target.Local(NO_POLL_LABEL))
-        invokeGetter(path.cardBindingsGetter, card)
-        moveResult(card, MAP_DESCRIPTOR)
-        invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$POLL_CHOICES_METHOD"), card)
-        moveResult(card, LIST_DESCRIPTOR)
-        returnObject(card)
-        label(NO_POLL_LABEL)
-        constInt(card, 0)
-        invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$POLL_CHOICES_METHOD"), card)
-        moveResult(card, LIST_DESCRIPTOR)
-        returnObject(card)
-    }
-
-    val readBindingString = extensionClass.requireBridge("readBindingString", OBJECT_DESCRIPTOR, STRING_DESCRIPTOR)
-    readBindingString.patchBridge {
-        val value = readBindingString.p0Register
-        checkCast(value, path.stringValueClass)
-        iget(value, value, path.stringValueField)
-        returnObject(value)
-    }
+    extensionClass.patchFieldBridge("readBindingString", path.stringValueClass, path.stringValueField, STRING_DESCRIPTOR)
 
     extensionClass.injectStateBridge(
         extensionClass.requireBridge("publishLoading", OBJECT_DESCRIPTOR, "V"),
@@ -1454,26 +1437,16 @@ private fun patchEntitySpannerBridges() {
 
     val spannerClass = mutableClassDefBy(POST_ENTITY_SPANNER_DESCRIPTOR)
 
-    fun readFieldBridge(name: String, owner: String, field: FieldReference, returnType: String) {
-        val bridge = spannerClass.requireBridge(name, OBJECT_DESCRIPTOR, returnType)
-        bridge.patchBridge {
-            val reg = bridge.p0Register
-            checkCast(reg, owner)
-            iget(reg, reg, field)
-            returnObject(reg)
-        }
-    }
-
-    readFieldBridge("readMentionEntities", entityListClass.type, mentionsListField, LIST_DESCRIPTOR)
-    readFieldBridge("readUrlEntities", entityListClass.type, urlsListField, LIST_DESCRIPTOR)
-    readFieldBridge("readCashtagEntities", entityListClass.type, cashtagsListField, LIST_DESCRIPTOR)
-    readFieldBridge("readMentionScreenName", mentionClass.type, mentionScreenNameField, STRING_DESCRIPTOR)
-    readFieldBridge("readMentionUserId", mentionClass.type, mentionUserIdField, OBJECT_DESCRIPTOR)
-    readFieldBridge("readUrlDisplayUrl", urlClass.type, urlDisplayField, STRING_DESCRIPTOR)
-    readFieldBridge("readUrlExpandedUrl", urlClass.type, urlExpandedField, STRING_DESCRIPTOR)
-    readFieldBridge("readUrlShortUrl", urlClass.type, urlShortField, STRING_DESCRIPTOR)
-    readFieldBridge("readCashtagText", cashtagClass.type, cashtagTextField, STRING_DESCRIPTOR)
-    readFieldBridge("readCashtagSmartTagData", cashtagClass.type, cashtagSmartDataField, OBJECT_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readMentionEntities", entityListClass.type, mentionsListField, LIST_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readUrlEntities", entityListClass.type, urlsListField, LIST_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readCashtagEntities", entityListClass.type, cashtagsListField, LIST_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readMentionScreenName", mentionClass.type, mentionScreenNameField, STRING_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readMentionUserId", mentionClass.type, mentionUserIdField, OBJECT_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readUrlDisplayUrl", urlClass.type, urlDisplayField, STRING_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readUrlExpandedUrl", urlClass.type, urlExpandedField, STRING_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readUrlShortUrl", urlClass.type, urlShortField, STRING_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readCashtagText", cashtagClass.type, cashtagTextField, STRING_DESCRIPTOR)
+    spannerClass.patchFieldBridge("readCashtagSmartTagData", cashtagClass.type, cashtagSmartDataField, OBJECT_DESCRIPTOR)
 
     // createMentionEntity(userId, startIdx, endIdx, screenName) -> Object
     val createMention = spannerClass.requireBridge(
@@ -1711,20 +1684,8 @@ private fun patchAutoTranslation(path: ResolvedTranslationPath) {
     exposeField(eventSingleton)
     requirePublicClass(idleClass.type)
 
-    val readState = extensionClass.requireBridge("readAutoTranslateState", OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
-    readState.patchBridge {
-        val value = readState.p0Register
-        checkCast(value, stateClass.type)
-        iget(value, value, stateField)
-        returnObject(value)
-    }
-    val readHandler = extensionClass.requireBridge("readAutoEventHandler", OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
-    readHandler.patchBridge {
-        val value = readHandler.p0Register
-        checkCast(value, stateClass.type)
-        iget(value, value, handlerField)
-        returnObject(value)
-    }
+    extensionClass.patchFieldBridge("readAutoTranslateState", stateClass.type, stateField, OBJECT_DESCRIPTOR)
+    extensionClass.patchFieldBridge("readAutoEventHandler", stateClass.type, handlerField, OBJECT_DESCRIPTOR)
     val requestEvent = extensionClass.requireBridge("autoTranslationRequestEvent", OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
     requestEvent.patchBridge {
         val value = requestEvent.p0Register
@@ -1951,17 +1912,7 @@ private fun patchTimelineAutoTranslation(path: ResolvedTranslationPath): Method 
 
     val extensionClass = mutableClassDefBy(POST_TRANSLATOR_DESCRIPTOR)
 
-    val readTimelineModel = extensionClass.requireBridge(
-        "readTimelinePostModel",
-        OBJECT_DESCRIPTOR,
-        OBJECT_DESCRIPTOR,
-    )
-    readTimelineModel.patchBridge {
-        val reg = readTimelineModel.p0Register
-        checkCast(reg, timelinePresenterClass.type)
-        iget(reg, reg, timelineModelField)
-        returnObject(reg)
-    }
+    extensionClass.patchFieldBridge("readTimelinePostModel", timelinePresenterClass.type, timelineModelField, OBJECT_DESCRIPTOR)
 
     val createAvailable = extensionClass.requireBridge(
         "createAvailableTranslation",
@@ -2433,6 +2384,21 @@ private fun Method.toReference(): MethodReference =
         parameterTypes.map(CharSequence::toString),
         returnType,
     )
+
+private fun MutableClass.patchFieldBridge(
+    name: String,
+    owner: String,
+    field: FieldReference,
+    returnType: String,
+) {
+    val bridge = requireBridge(name, OBJECT_DESCRIPTOR, returnType)
+    bridge.patchBridge {
+        val value = bridge.p0Register
+        checkCast(value, owner)
+        iget(value, value, field)
+        if (returnType == "I") returnValue(value) else returnObject(value)
+    }
+}
 
 private fun MutableMethod.parameterRegister(parameterIndex: Int): Int {
     val parameterStart = p0Register + if (AccessFlags.STATIC.isSet(accessFlags)) 0 else 1

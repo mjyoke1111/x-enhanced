@@ -1,11 +1,13 @@
 package app.morphe.extension.newx.translation;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -20,6 +22,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,8 +33,20 @@ import java.util.regex.Pattern;
 public final class GoogleProvider implements TranslationProvider {
     static final int MAX_BATCH_ITEMS = 8;
     static final int MAX_BATCH_CODE_POINTS = 1_200;
+    static final int DICT_MAX_BATCH_ITEMS = 12;
+    static final int DICT_MAX_BATCH_CODE_POINTS = 2_400;
     static final String BATCH_SENTINEL_PREFIX = "<<<";
     static final String BATCH_SENTINEL_SUFFIX = ">>>";
+
+    static final List<String> DICT_ENDPOINTS = Collections.unmodifiableList(Arrays.asList(
+            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex",
+            "https://translate.googleapis.com/translate_a/t?client=dict-chrome-ex",
+            "https://translate.google.com/translate_a/t?client=dict-chrome-ex"
+    ));
+    private static final String DICT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
+    private static final String DICT_ACCEPT = "application/json, */*";
 
     private static final String TRANSLATE_ENDPOINT =
             "https://translate.googleapis.com/translate_a/single";
@@ -47,14 +62,8 @@ public final class GoogleProvider implements TranslationProvider {
     private static final int BATCH_BASE_STEP = 100;
     private static final Pattern BATCH_SENTINEL_PATTERN =
             Pattern.compile("<<<\\s*(\\d+)\\s*>>>");
-    private static final Pattern NON_CONTENT_TOKENS =
-            Pattern.compile("https?://\\S+|@[A-Za-z0-9_]+");
-    private static final Pattern NUMBERED_LIST_PREFIX =
-            Pattern.compile("^(?:\\d{1,3}(?:[.)\\uFF09:]\\s+|[\\u3001)）]\\s*)|[(\\uFF08\\[]\\d{1,3}[)\\uFF09\\]]\\s*)");
-    private static final Pattern PARAGRAPH_SPLIT =
-            Pattern.compile("\\r?\\n[ \\t\\r]*\\n+");
-    private static final Pattern LINE_SPLIT =
-            Pattern.compile("\\r?\\n");
+    private static final Semaphore CONCURRENCY_LIMIT = new Semaphore(4);
+    private static volatile int preferredHostIndex;
     private static final AtomicLong REPAIR_THREAD_ID = new AtomicLong();
     private static final ThreadPoolExecutor REPAIR_EXECUTOR = createRepairExecutor();
 
@@ -83,14 +92,37 @@ public final class GoogleProvider implements TranslationProvider {
         String postForm(String url, Map<String, String> headers, Map<String, String> form) throws IOException;
     }
 
+    @FunctionalInterface
+    interface MultiFormExecutor {
+        String postFormPairs(
+                String url,
+                Map<String, String> headers,
+                List<Map.Entry<String, String>> formFields
+        ) throws IOException;
+    }
+
+    private final MultiFormExecutor multiFormExecutor;
     private final RequestExecutor requestExecutor;
 
     public GoogleProvider() {
-        this(TranslationHttp::postForm);
+        this(TranslationHttp::postFormPairs, TranslationHttp::postForm);
     }
 
     GoogleProvider(RequestExecutor requestExecutor) {
-        this.requestExecutor = requestExecutor;
+        this(null, requestExecutor);
+    }
+
+    GoogleProvider(MultiFormExecutor multiFormExecutor, RequestExecutor legacyExecutor) {
+        this.multiFormExecutor = multiFormExecutor;
+        this.requestExecutor = legacyExecutor;
+    }
+
+    static int preferredHostIndexForTest() {
+        return preferredHostIndex;
+    }
+
+    static void resetPreferredHostForTest() {
+        preferredHostIndex = 0;
     }
 
     @Override
@@ -131,7 +163,86 @@ public final class GoogleProvider implements TranslationProvider {
                     translateText(single == null ? "" : single, sourceHint, targetLanguage)
             );
         }
+        if (multiFormExecutor != null) {
+            return translateBatchDictWithFallback(texts, sourceHint, targetLanguage);
+        }
+        return translateBatchLegacy(texts, sourceHint, targetLanguage);
+    }
 
+    private List<TranslationResult> translateBatchDictWithFallback(
+            List<String> texts,
+            String sourceHint,
+            String targetLanguage
+    ) throws IOException {
+        TranslationResult[] results = new TranslationResult[texts.size()];
+        List<Integer> batchIndices = new ArrayList<>(DICT_MAX_BATCH_ITEMS);
+        List<String> batchItems = new ArrayList<>(DICT_MAX_BATCH_ITEMS);
+        int batchCodePoints = 0;
+
+        for (int index = 0; index < texts.size(); index++) {
+            String item = texts.get(index);
+            if (item == null || item.trim().isEmpty()) {
+                results[index] = new TranslationResult(item == null ? "" : item, null);
+                continue;
+            }
+            int codePoints = item.codePointCount(0, item.length());
+            if (codePoints > DICT_MAX_BATCH_CODE_POINTS) {
+                flushDictBatch(batchIndices, batchItems, sourceHint, targetLanguage, results);
+                batchCodePoints = 0;
+                results[index] = translateText(item, sourceHint, targetLanguage);
+                continue;
+            }
+            if (!batchIndices.isEmpty()
+                    && (batchIndices.size() >= DICT_MAX_BATCH_ITEMS
+                    || batchCodePoints + codePoints > DICT_MAX_BATCH_CODE_POINTS)) {
+                flushDictBatch(batchIndices, batchItems, sourceHint, targetLanguage, results);
+                batchCodePoints = 0;
+            }
+            batchIndices.add(index);
+            batchItems.add(item);
+            batchCodePoints += codePoints;
+        }
+        flushDictBatch(batchIndices, batchItems, sourceHint, targetLanguage, results);
+        return new ArrayList<>(Arrays.asList(results));
+    }
+
+    private void flushDictBatch(
+            List<Integer> batchIndices,
+            List<String> batchItems,
+            String sourceHint,
+            String targetLanguage,
+            TranslationResult[] results
+    ) throws IOException {
+        if (batchIndices.isEmpty()) return;
+        try {
+            if (batchItems.size() == 1) {
+                results[batchIndices.get(0)] = translateText(batchItems.get(0), sourceHint, targetLanguage);
+                return;
+            }
+            List<TranslationResult> translated;
+            try {
+                // Multi-q /translate_a/t requires sl=auto (explicit sl returns ["",""]).
+                translated = requestDict(batchItems, "auto", targetLanguage);
+            } catch (IOException dictFailure) {
+                if (requestExecutor == null || Thread.currentThread().isInterrupted()) {
+                    throw dictFailure;
+                }
+                translated = translateBatchLegacy(new ArrayList<>(batchItems), sourceHint, targetLanguage);
+            }
+            for (int i = 0; i < batchIndices.size(); i++) {
+                results[batchIndices.get(i)] = translated.get(i);
+            }
+        } finally {
+            batchIndices.clear();
+            batchItems.clear();
+        }
+    }
+
+    private List<TranslationResult> translateBatchLegacy(
+            List<String> texts,
+            String sourceHint,
+            String targetLanguage
+    ) throws IOException {
         TranslationResult[] results = new TranslationResult[texts.size()];
         boolean groupByScript = "auto".equals(googleSource(sourceHint));
         Map<String, BatchBucket> buckets = new LinkedHashMap<>();
@@ -139,13 +250,13 @@ public final class GoogleProvider implements TranslationProvider {
         for (int index = 0; index < texts.size(); index++) {
             String item = texts.get(index);
             if (item == null || item.trim().isEmpty()) {
-                results[index] = translateText(item == null ? "" : item, sourceHint, targetLanguage);
+                results[index] = new TranslationResult(item == null ? "" : item, null);
                 continue;
             }
             int codePoints = item.codePointCount(0, item.length());
             if (codePoints > MAX_BATCH_CODE_POINTS) {
                 flushAllBuckets(buckets, sourceHint, targetLanguage, results);
-                results[index] = translateText(item, sourceHint, targetLanguage);
+                results[index] = translateTextLegacy(item, sourceHint, targetLanguage);
                 continue;
             }
             String bucketKey = groupByScript ? dominantScriptBucket(item) : "EXPLICIT";
@@ -195,10 +306,14 @@ public final class GoogleProvider implements TranslationProvider {
      * wrong translation model across unrelated posts in the same batch.
      */
     static String dominantScriptBucket(String text) {
-        String cleaned = NON_CONTENT_TOKENS.matcher(text).replaceAll(" ");
         Map<Character.UnicodeScript, Integer> counts = new LinkedHashMap<>();
-        for (int index = 0; index < cleaned.length(); ) {
-            int codePoint = cleaned.codePointAt(index);
+        for (int index = 0; index < text.length(); ) {
+            int skipEnd = TranslatorConfig.nonContentTokenEnd(text, index);
+            if (skipEnd > index) {
+                index = skipEnd;
+                continue;
+            }
+            int codePoint = text.codePointAt(index);
             index += Character.charCount(codePoint);
             if (!Character.isLetter(codePoint)) continue;
             Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
@@ -239,7 +354,7 @@ public final class GoogleProvider implements TranslationProvider {
     ) throws IOException {
         int count = items.size();
         if (count == 1) {
-            results[indices.get(0)] = translateText(items.get(0), sourceHint, targetLanguage);
+            results[indices.get(0)] = translateTextLegacy(items.get(0), sourceHint, targetLanguage);
             return;
         }
 
@@ -262,7 +377,7 @@ public final class GoogleProvider implements TranslationProvider {
         List<String> pieces = extractSentinelPieces(parsed.joinedTranslation(), base, count);
         if (pieces == null) {
             for (int i = 0; i < count; i++) {
-                results[indices.get(i)] = translateText(items.get(i), sourceHint, targetLanguage);
+                results[indices.get(i)] = translateTextLegacy(items.get(i), sourceHint, targetLanguage);
             }
             return;
         }
@@ -272,7 +387,7 @@ public final class GoogleProvider implements TranslationProvider {
             String piece = pieces.get(i);
             if (!rateLimited && containsUntranslatedForeignScript(piece, targetLanguage)) {
                 try {
-                    TranslationResult repaired = translateText(items.get(i), sourceHint, targetLanguage);
+                    TranslationResult repaired = translateTextLegacy(items.get(i), sourceHint, targetLanguage);
                     String itemSource = repaired.sourceLanguage != null
                             ? repaired.sourceLanguage
                             : parsed.sourceLanguage;
@@ -350,10 +465,27 @@ public final class GoogleProvider implements TranslationProvider {
             String sourceHint,
             String targetLanguage
     ) throws IOException {
+        return translateTextInternal(text, sourceHint, targetLanguage, multiFormExecutor != null);
+    }
+
+    private TranslationResult translateTextLegacy(
+            String text,
+            String sourceHint,
+            String targetLanguage
+    ) throws IOException {
+        return translateTextInternal(text, sourceHint, targetLanguage, false);
+    }
+
+    private TranslationResult translateTextInternal(
+            String text,
+            String sourceHint,
+            String targetLanguage,
+            boolean tryDictFirst
+    ) throws IOException {
         if (googleTarget(targetLanguage).isEmpty()) {
             throw new IOException("Unsupported Google target language: " + targetLanguage);
         }
-        SegmentedText segmented = splitIntoChunks(text);
+        SegmentedText segmented = splitIntoChunks(text == null ? "" : text);
         StringBuilder translated = new StringBuilder();
         String detectedSource = null;
         translated.append(segmented.prefix);
@@ -362,7 +494,7 @@ public final class GoogleProvider implements TranslationProvider {
                 translated.append(chunk.text).append(chunk.separator);
                 continue;
             }
-            TranslationResult result = translateChunk(chunk.text, targetLanguage, sourceHint);
+            TranslationResult result = translateChunk(chunk.text, targetLanguage, sourceHint, tryDictFirst);
             translated.append(result.text);
             translated.append(chunk.separator);
             if (detectedSource == null && result.sourceLanguage != null) {
@@ -381,9 +513,24 @@ public final class GoogleProvider implements TranslationProvider {
     private TranslationResult translateChunk(
             String text,
             String targetLanguage,
-            String sourceLanguageHint
+            String sourceLanguageHint,
+            boolean tryDictFirst
     ) throws IOException {
         String sourceLanguage = googleSource(sourceLanguageHint);
+        if (tryDictFirst && multiFormExecutor != null) {
+            try {
+                List<TranslationResult> dictResults = requestDict(
+                        Collections.singletonList(text),
+                        sourceLanguage,
+                        targetLanguage
+                );
+                return dictResults.get(0);
+            } catch (IOException dictFailure) {
+                if (requestExecutor == null || Thread.currentThread().isInterrupted()) {
+                    throw dictFailure;
+                }
+            }
+        }
         ParsedResponse parsed = requestChunkDetailed(text, targetLanguage, sourceLanguage);
         return repairMissedLines(text, parsed, targetLanguage, sourceLanguageHint);
     }
@@ -439,20 +586,154 @@ public final class GoogleProvider implements TranslationProvider {
                 + "&dj=1&dt=t";
     }
 
+    static String buildDictEndpointUrl(
+            String baseEndpoint,
+            String sourceLanguage,
+            String targetLanguage
+    ) throws IOException {
+        String normalizedSource = googleSource(sourceLanguage);
+        String normalizedTarget = googleTarget(targetLanguage);
+        String encodedTarget = URLEncoder.encode(normalizedTarget, StandardCharsets.UTF_8.name());
+        String encodedSource = URLEncoder.encode(normalizedSource, StandardCharsets.UTF_8.name());
+        return baseEndpoint
+                + "&sl=" + encodedSource
+                + "&tl=" + encodedTarget;
+    }
+
+    private List<TranslationResult> requestDict(
+            List<String> texts,
+            String sourceLanguage,
+            String targetLanguage
+    ) throws IOException {
+        // Verified live: explicit sl=... on multi-q returns ["",""]; always pass sl=auto for batches.
+        String effectiveSource = texts.size() > 1 ? "auto" : googleSource(sourceLanguage);
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", DICT_USER_AGENT);
+        headers.put("Accept", DICT_ACCEPT);
+
+        List<Map.Entry<String, String>> formFields = new ArrayList<>(texts.size());
+        for (String item : texts) {
+            formFields.add(new AbstractMap.SimpleImmutableEntry<>("q", item));
+        }
+
+        int hostCount = DICT_ENDPOINTS.size();
+        int startIndex = preferredHostIndex;
+        if (startIndex < 0 || startIndex >= hostCount) {
+            startIndex = 0;
+        }
+
+        IOException lastFailure = null;
+        for (int offset = 0; offset < hostCount; offset++) {
+            int hostIndex = (startIndex + offset) % hostCount;
+            String url = buildDictEndpointUrl(DICT_ENDPOINTS.get(hostIndex), effectiveSource, targetLanguage);
+            try {
+                String response = executeWithConcurrencyLimit(
+                        () -> multiFormExecutor.postFormPairs(url, headers, formFields)
+                );
+                List<TranslationResult> parsed = parseDictResponse(response, texts.size(), effectiveSource);
+                preferredHostIndex = hostIndex;
+                return parsed;
+            } catch (IOException failure) {
+                lastFailure = failure;
+                if (Thread.currentThread().isInterrupted()) {
+                    throw failure;
+                }
+            }
+        }
+        throw lastFailure != null ? lastFailure : new IOException("Google Translate hosts failed");
+    }
+
+    static List<TranslationResult> parseDictResponse(
+            String response,
+            int expectedCount,
+            String fallbackSource
+    ) throws IOException {
+        if (expectedCount <= 0) {
+            return Collections.emptyList();
+        }
+        if (response == null || !response.trim().startsWith("[")) {
+            throw new IOException("Malformed Google Translate response");
+        }
+        try {
+            JSONArray items = new JSONArray(response);
+            if (items.length() != expectedCount) {
+                throw new IOException("Google Translate batch count mismatch");
+            }
+            String normalizedFallback = (fallbackSource == null
+                    || fallbackSource.trim().isEmpty()
+                    || "auto".equalsIgnoreCase(fallbackSource.trim()))
+                    ? null
+                    : TranslatorConfig.normalizeLanguage(fallbackSource);
+
+            List<TranslationResult> results = new ArrayList<>(expectedCount);
+            for (int index = 0; index < expectedCount; index++) {
+                JSONArray pair = items.optJSONArray(index);
+                String translated;
+                String detectedSource = null;
+                if (pair != null) {
+                    translated = optNonNullArrayString(pair, 0);
+                    String rawDetected = optNonNullArrayString(pair, 1);
+                    if (rawDetected != null && !"auto".equalsIgnoreCase(rawDetected.trim())) {
+                        detectedSource = TranslatorConfig.normalizeLanguage(rawDetected);
+                    }
+                } else {
+                    translated = optNonNullArrayString(items, index);
+                }
+                if (translated == null || translated.isEmpty()) {
+                    throw new IOException("Google Translate returned empty text");
+                }
+                if (detectedSource == null) {
+                    detectedSource = normalizedFallback;
+                }
+                results.add(new TranslationResult(translated, detectedSource));
+            }
+            return results;
+        } catch (IOException exception) {
+            throw exception;
+        } catch (JSONException exception) {
+            throw new IOException("Malformed Google Translate response", exception);
+        }
+    }
+
+    private static String optNonNullArrayString(JSONArray array, int index) {
+        if (array == null || index < 0 || index >= array.length() || array.isNull(index)) {
+            return null;
+        }
+        Object raw = array.opt(index);
+        return raw instanceof String ? (String) raw : null;
+    }
+
+    private static String executeWithConcurrencyLimit(TranslationHttp.IoSupplier<String> call) throws IOException {
+        try {
+            CONCURRENCY_LIMIT.acquire();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Google Translate request interrupted", interrupted);
+        }
+        try {
+            return call.get();
+        } finally {
+            CONCURRENCY_LIMIT.release();
+        }
+    }
+
     private ParsedResponse requestChunkDetailed(
             String text,
             String targetLanguage,
             String sourceLanguage
     ) throws IOException {
+        if (requestExecutor == null) {
+            throw new IOException("Google Translate legacy executor is unavailable");
+        }
         String url = buildEndpointUrl(sourceLanguage, targetLanguage);
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("User-Agent", USER_AGENT);
         headers.put("Accept", ACCEPT);
-        String response = requestExecutor.postForm(
+        String response = executeWithConcurrencyLimit(() -> requestExecutor.postForm(
                 url,
                 headers,
                 Collections.singletonMap("q", text)
-        );
+        ));
         return parseResponseDetailed(response);
     }
 
@@ -796,19 +1077,51 @@ public final class GoogleProvider implements TranslationProvider {
     }
 
     private static List<String> splitBatchRepairParts(String batchResponse, int expectedCount) {
-        if (batchResponse == null || batchResponse.trim().isEmpty()) return null;
-        String[] paragraphParts = PARAGRAPH_SPLIT.split(batchResponse.trim(), -1);
-        if (paragraphParts.length == expectedCount) {
-            List<String> list = new ArrayList<>(expectedCount);
-            Collections.addAll(list, paragraphParts);
-            return list;
+        if (batchResponse == null) return null;
+        String trimmed = batchResponse.trim();
+        if (trimmed.isEmpty()) return null;
+        List<String> paragraphParts = splitOnParagraphBreaks(trimmed);
+        if (paragraphParts.size() == expectedCount) {
+            return paragraphParts;
         }
-        String[] rawLines = LINE_SPLIT.split(batchResponse.trim(), -1);
-        List<String> nonBlank = new ArrayList<>(rawLines.length);
-        for (String line : rawLines) {
-            if (!line.trim().isEmpty()) nonBlank.add(line);
-        }
+        List<String> nonBlank = splitNonBlankLines(trimmed);
         return nonBlank.size() == expectedCount ? nonBlank : null;
+    }
+
+    private static List<String> splitOnParagraphBreaks(String text) {
+        List<String> parts = new ArrayList<>();
+        int len = text.length();
+        int partStart = 0;
+        for (int i = 0; i < len; ) {
+            char c = text.charAt(i);
+            if (c == '\r' || c == '\n') {
+                int breakEnd = ArticleTranslator.paragraphBreakEnd(text, i);
+                if (breakEnd > i) {
+                    parts.add(text.substring(partStart, i));
+                    partStart = breakEnd;
+                    i = breakEnd;
+                    continue;
+                }
+            }
+            i++;
+        }
+        parts.add(text.substring(partStart));
+        return parts;
+    }
+
+    private static List<String> splitNonBlankLines(String text) {
+        List<String> nonBlank = new ArrayList<>();
+        int len = text.length();
+        int start = 0;
+        while (start <= len) {
+            int nl = text.indexOf('\n', start);
+            int end = nl < 0 ? len : (nl > start && text.charAt(nl - 1) == '\r' ? nl - 1 : nl);
+            String line = text.substring(start, end);
+            if (!line.trim().isEmpty()) nonBlank.add(line);
+            if (nl < 0) break;
+            start = nl + 1;
+        }
+        return nonBlank;
     }
 
     static boolean needsLineRepair(
@@ -827,11 +1140,15 @@ public final class GoogleProvider implements TranslationProvider {
         if (text == null || text.trim().isEmpty() || targetLanguage == null) return false;
         Set<Character.UnicodeScript> targetScripts = TranslatorConfig.scriptsForLanguage(targetLanguage);
         if (targetScripts == null || targetScripts.isEmpty()) return false;
-        String cleaned = NON_CONTENT_TOKENS.matcher(text).replaceAll(" ");
         int compactForeign = 0;
         int otherForeign = 0;
-        for (int index = 0; index < cleaned.length(); ) {
-            int codePoint = cleaned.codePointAt(index);
+        for (int index = 0; index < text.length(); ) {
+            int skipEnd = TranslatorConfig.nonContentTokenEnd(text, index);
+            if (skipEnd > index) {
+                index = skipEnd;
+                continue;
+            }
+            int codePoint = text.codePointAt(index);
             index += Character.charCount(codePoint);
             if (!Character.isLetter(codePoint)) continue;
             Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
@@ -864,10 +1181,14 @@ public final class GoogleProvider implements TranslationProvider {
     }
 
     private static int countTranslatableLetters(String text) {
-        String cleaned = NON_CONTENT_TOKENS.matcher(text).replaceAll(" ");
         int letters = 0;
-        for (int index = 0; index < cleaned.length(); ) {
-            int codePoint = cleaned.codePointAt(index);
+        for (int index = 0; index < text.length(); ) {
+            int skipEnd = TranslatorConfig.nonContentTokenEnd(text, index);
+            if (skipEnd > index) {
+                index = skipEnd;
+                continue;
+            }
+            int codePoint = text.codePointAt(index);
             index += Character.charCount(codePoint);
             if (Character.isLetter(codePoint)) letters++;
         }
@@ -922,9 +1243,9 @@ public final class GoogleProvider implements TranslationProvider {
                 start += charCount;
                 continue;
             }
-            Matcher numbered = NUMBERED_LIST_PREFIX.matcher(line.substring(start, end));
-            if (numbered.find()) {
-                start += numbered.end();
+            int numberedEnd = numberedListPrefixEnd(line, start, end);
+            if (numberedEnd > start) {
+                start = numberedEnd;
                 continue;
             }
             if (start == previousStart) break;
@@ -934,6 +1255,51 @@ public final class GoogleProvider implements TranslationProvider {
                 line.substring(start, end),
                 line.substring(end)
         );
+    }
+
+    private static int numberedListPrefixEnd(String s, int start, int end) {
+        if (start >= end) return -1;
+        char first = s.charAt(start);
+        if (first >= '0' && first <= '9') {
+            int digitsEnd = scanAsciiDigits(s, start, end, 3);
+            if (digitsEnd >= end) return -1;
+            char delim = s.charAt(digitsEnd);
+            int afterDelim = digitsEnd + 1;
+            if (delim == '\u3001' || delim == ')' || delim == '\uFF09') {
+                return skipRegexSpaces(s, afterDelim, end);
+            }
+            if (delim == '.' || delim == ':') {
+                int afterSpaces = skipRegexSpaces(s, afterDelim, end);
+                return afterSpaces > afterDelim ? afterSpaces : -1;
+            }
+            return -1;
+        }
+        if (first == '(' || first == '\uFF08' || first == '[') {
+            int dStart = start + 1;
+            int digitsEnd = scanAsciiDigits(s, dStart, end, 3);
+            if (digitsEnd == dStart || digitsEnd >= end) return -1;
+            char close = s.charAt(digitsEnd);
+            if (close == ')' || close == '\uFF09' || close == ']') {
+                return skipRegexSpaces(s, digitsEnd + 1, end);
+            }
+        }
+        return -1;
+    }
+
+    private static int scanAsciiDigits(String s, int start, int end, int maxDigits) {
+        int pos = start;
+        int limit = Math.min(end, start + maxDigits);
+        while (pos < limit && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
+            pos++;
+        }
+        return pos;
+    }
+
+    private static int skipRegexSpaces(String s, int pos, int end) {
+        while (pos < end && TranslatorConfig.isRegexSpace(s.charAt(pos))) {
+            pos++;
+        }
+        return pos;
     }
 
     private static int consumeKeycapSequence(String text, int start, int end) {

@@ -18,8 +18,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import app.morphe.extension.shared.Utils;
-
 /**
  * Shared context, reflection, string, and UI utilities for NewX features.
  */
@@ -275,15 +273,25 @@ public final class NewXUtils {
         }
     }
 
-    private static final Pattern UNSAFE_FILE_CHARS =
-            Pattern.compile("[^A-Za-z0-9._-]");
-
     private static final Pattern STATUS_URL_PATTERN =
             Pattern.compile("https?://(?:[a-zA-Z0-9-]+\\.)*(?:twitter|x|fxtwitter|vxtwitter|fixupx|twx)\\.com/([A-Za-z0-9_]+)/status/\\d+");
 
     public static String sanitizeFileName(String value) {
         if (value == null) return "";
-        return UNSAFE_FILE_CHARS.matcher(value).replaceAll("_");
+        StringBuilder sb = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (isSafeFileChar(c)) {
+                if (sb != null) sb.append(c);
+            } else {
+                if (sb == null) {
+                    sb = new StringBuilder(value.length());
+                    sb.append(value, 0, i);
+                }
+                sb.append('_');
+            }
+        }
+        return sb == null ? value : sb.toString();
     }
 
     /**
@@ -446,13 +454,22 @@ public final class NewXUtils {
         if (value == null) return null;
 
         String candidate = value.trim();
-        if (candidate.matches("[0-9]+")) return candidate;
+        if (isAsciiDigits(candidate)) return candidate;
 
         String nestedId = ToStringParser.fieldValue(candidate, "id");
-        if (nestedId != null && nestedId.matches("[0-9]+")) return nestedId;
+        if (isAsciiDigits(nestedId)) return nestedId;
 
         String nestedValue = ToStringParser.fieldValue(candidate, "value");
-        return nestedValue != null && nestedValue.matches("[0-9]+") ? nestedValue : null;
+        return isAsciiDigits(nestedValue) ? nestedValue : null;
+    }
+
+    private static boolean isAsciiDigits(String value) {
+        if (value == null || value.isEmpty()) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
     }
 
     private static String postText(Object post) {
@@ -510,7 +527,7 @@ public final class NewXUtils {
     }
 
     private static String screenNameFromUrl(String url) {
-        if (url == null) return null;
+        if (url == null || !url.contains("/status/")) return null;
 
         Matcher matcher = STATUS_URL_PATTERN.matcher(url);
         return matcher.find() ? matcher.group(1) : null;
@@ -526,11 +543,34 @@ public final class NewXUtils {
     private static String safeFileSegment(String value, String fallback) {
         if (value == null) return fallback;
 
-        String sanitized = value.trim().replaceFirst("^@", "")
-                .replaceAll("[^A-Za-z0-9._-]+", "_")
-                .replaceAll("_+", "_")
-                .replaceAll("^[._-]+|[._-]+$", "");
-        return sanitized.isEmpty() ? fallback : sanitized;
+        String trimmed = value.trim();
+        int len = trimmed.length();
+        int i = (!trimmed.isEmpty() && trimmed.charAt(0) == '@') ? 1 : 0;
+        StringBuilder sb = new StringBuilder(len);
+        while (i < len) {
+            char c = trimmed.charAt(i++);
+            if (c != '_' && isSafeFileChar(c)) {
+                sb.append(c);
+            } else if (sb.length() == 0 || sb.charAt(sb.length() - 1) != '_') {
+                sb.append('_');
+            }
+        }
+        int start = 0;
+        int end = sb.length();
+        while (start < end && isSegmentSeparator(sb.charAt(start))) start++;
+        while (end > start && isSegmentSeparator(sb.charAt(end - 1))) end--;
+        return start >= end ? fallback : sb.substring(start, end);
+    }
+
+    private static boolean isSafeFileChar(char c) {
+        return (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || isSegmentSeparator(c);
+    }
+
+    private static boolean isSegmentSeparator(char c) {
+        return c == '.' || c == '_' || c == '-';
     }
 
     private static volatile Handler mainHandler;
@@ -555,6 +595,8 @@ public final class NewXUtils {
         mainHandler().post(runnable);
     }
 
+    private static final String[] IDENTIFIER_ACCESSORS = {"getValue", "getStr", "a"};
+
     public static String identifierToString(Object identifier) {
         if (identifier == null) return null;
         if (identifier instanceof String string) {
@@ -565,17 +607,11 @@ public final class NewXUtils {
             return number.longValue() > 0 ? String.valueOf(number) : null;
         }
         try {
-            Object value = invokeIfPresent(identifier, "getValue");
-            String string = value == null ? null : String.valueOf(value).trim();
-            if (string != null && !string.isEmpty()) return string;
-
-            value = invokeIfPresent(identifier, "getStr");
-            string = value == null ? null : String.valueOf(value).trim();
-            if (string != null && !string.isEmpty()) return string;
-
-            value = invokeIfPresent(identifier, "a");
-            string = value == null ? null : String.valueOf(value).trim();
-            if (string != null && !string.isEmpty()) return string;
+            for (String accessor : IDENTIFIER_ACCESSORS) {
+                Object value = invokeIfPresent(identifier, accessor);
+                String string = value == null ? null : String.valueOf(value).trim();
+                if (string != null && !string.isEmpty()) return string;
+            }
         } catch (Exception ignored) {
         }
         String string = String.valueOf(identifier).trim();

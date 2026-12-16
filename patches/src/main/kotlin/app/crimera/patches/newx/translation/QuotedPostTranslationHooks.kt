@@ -1,11 +1,13 @@
 package app.crimera.patches.newx.translation
 
+import app.crimera.bytecode.Block
 import app.crimera.bytecode.RegisterLimit
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.scopedMatchAllOrNull
+import app.crimera.patches.common.valueReachesRegister
 import app.crimera.patches.newx.models.patchBridge
 import app.crimera.patches.newx.models.requireBridge
 import app.morphe.patcher.Fingerprint
@@ -18,13 +20,16 @@ import app.morphe.patcher.util.numberOfParameterRegisters
 import app.morphe.patcher.util.p0Register
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import app.morphe.patcher.util.registersUsed
 import app.morphe.util.cloneMutable
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 private const val QUOTED_POST_PACKAGE = "Lcom/x/ui/common/post/quote/"
+private const val NESTED_QUOTE_PACKAGE = "Lcom/x/ui/common/post/quote/nested/"
 private const val QUOTED_TRANSLATOR_DESCRIPTOR =
     "Lapp/morphe/extension/newx/translation/QuotedPostTranslator;"
 private const val QUOTED_OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
@@ -36,6 +41,14 @@ private val QUOTED_MOVE_OBJECT_OPCODES =
         Opcode.MOVE_OBJECT,
         Opcode.MOVE_OBJECT_FROM16,
         Opcode.MOVE_OBJECT_16,
+    )
+
+private val QUOTED_COMPOSER_INVOKES =
+    setOf(
+        Opcode.INVOKE_VIRTUAL,
+        Opcode.INVOKE_VIRTUAL_RANGE,
+        Opcode.INVOKE_INTERFACE,
+        Opcode.INVOKE_INTERFACE_RANGE,
     )
 
 private object QuotedDisplayTextRangeFingerprint : Fingerprint(
@@ -54,6 +67,28 @@ private object QuotedPostEntityListFingerprint : Fingerprint(
     filters = listOf(string("PostEntityList(mentions=")),
 )
 
+private object NestedQuotePreviewStateFingerprint : Fingerprint(
+    definingClass = NESTED_QUOTE_PACKAGE,
+    name = "toString",
+    returnType = QUOTED_STRING_DESCRIPTOR,
+    parameters = emptyList(),
+    filters = listOf(string("NestedQuotePreviewState(author=")),
+)
+
+internal fun resolveQuoteDisplayAndEntityModels(): Pair<String, String> {
+    val rangeMatch = QuotedDisplayTextRangeFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX DisplayTextRange model", matches)
+    }
+    val entityListMatch = QuotedPostEntityListFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX PostEntityList model", matches)
+    }
+    val rangeDescriptor = rangeMatch.originalClassDef.type
+    val entityListDescriptor = entityListMatch.originalClassDef.type
+    requirePublicClass(rangeDescriptor)
+    requirePublicClass(entityListDescriptor)
+    return rangeDescriptor to entityListDescriptor
+}
+
 /**
  * Hooks X's shared quoted-post composable right after `startRestartGroup` to translate foreign
  * quoted post text inline and synchronize both `DisplayTextRange` and re-spanned `PostEntityList`.
@@ -62,14 +97,8 @@ internal fun patchQuotedPostAutoTranslation() {
     val rangeMatch = QuotedDisplayTextRangeFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
         requireExactlyOne("NewX DisplayTextRange model for quoted-post translation", matches)
     }
-    val entityListMatch = QuotedPostEntityListFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
-        requireExactlyOne("NewX PostEntityList model for quoted-post translation", matches)
-    }
-
+    val (_, entityListDescriptor) = resolveQuoteDisplayAndEntityModels()
     val rangeClass = mutableClassDefBy(rangeMatch.originalClassDef.type)
-    val entityListDescriptor = entityListMatch.originalClassDef.type
-    requirePublicClass(rangeClass.type)
-    requirePublicClass(entityListDescriptor)
 
     val rangeTokens = rangeMatch.originalMethod.flattenToStringTokens()
     val rangeStartField = rangeTokens.requireFieldAfterLabel(
@@ -150,6 +179,112 @@ internal fun patchQuotedPostAutoTranslation() {
     hookQuotedPostComposable(dispatchMethod, rangeClass.type, entityListDescriptor)
 }
 
+/**
+ * Hooks X's nested quote-of-a-quote preview composable (`com.x.ui.common.post.quote.nested`) after
+ * it extracts `text`, `displayTextRange`, and `entityList` (and after its `hasBody` early-return
+ * guard, immediately before the `Composer` changed checks).
+ */
+internal fun patchNestedQuotedPostAutoTranslation() {
+    val (rangeDescriptor, entityListDescriptor) = resolveQuoteDisplayAndEntityModels()
+    val stateMatch = NestedQuotePreviewStateFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX NestedQuotePreviewState model", matches)
+    }
+    val nestedStateType = stateMatch.originalClassDef.type
+    requirePublicClass(nestedStateType)
+
+    val stateTokens = stateMatch.originalMethod.flattenToStringTokens()
+    val textField = stateTokens.requireFieldAfterLabel(
+        ", text=",
+        QUOTED_STRING_DESCRIPTOR,
+        "NewX NestedQuotePreviewState text field",
+    )
+    val rangeField = stateTokens.requireFieldAfterLabel(
+        ", displayTextRange=",
+        rangeDescriptor,
+        "NewX NestedQuotePreviewState displayTextRange field",
+    )
+    val entityListField = stateTokens.requireFieldAfterLabel(
+        ", entityList=",
+        entityListDescriptor,
+        "NewX NestedQuotePreviewState entityList field",
+    )
+
+    val bodyMatch = Fingerprint(
+        definingClass = NESTED_QUOTE_PACKAGE,
+        returnType = "V",
+        filters = listOf(string("nested_quote_body")),
+        custom = { method, _ ->
+            if (!AccessFlags.STATIC.isSet(method.accessFlags)) return@Fingerprint false
+            val params = method.parameterTypes.map(CharSequence::toString)
+            params.contains(nestedStateType) && params.contains(QUOTED_COMPOSER_DESCRIPTOR)
+        },
+    ).scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX nested-quote body composable", matches)
+    }
+    val bodyMethod = bodyMatch.method
+    val instructions = bodyMethod.instructions.toList()
+
+    fun uniqueFieldRead(field: FieldReference, label: String) = requireExactlyOne(
+        "$label read in $bodyMethod",
+        instructions.withIndex().filter { (_, ins) ->
+            ins.opcode == Opcode.IGET_OBJECT &&
+                ins.getReference<FieldReference>()?.toString() == field.toString()
+        },
+    )
+
+    val textRead = uniqueFieldRead(textField, "NewX nested-quote text")
+    val rangeRead = uniqueFieldRead(rangeField, "NewX nested-quote displayTextRange")
+    val entityListRead = uniqueFieldRead(entityListField, "NewX nested-quote entityList")
+    val textReg = (textRead.value as TwoRegisterInstruction).registerA
+    val rangeReg = (rangeRead.value as TwoRegisterInstruction).registerA
+    val entityListReg = (entityListRead.value as TwoRegisterInstruction).registerA
+    val lastReadIndex = maxOf(textRead.index, rangeRead.index, entityListRead.index)
+    val watchedReads = listOf(
+        textRead.index to textReg,
+        rangeRead.index to rangeReg,
+        entityListRead.index to entityListReg,
+    )
+
+    val composerChangedCalls = instructions.withIndex().filter { (idx, ins) ->
+        if (idx <= lastReadIndex) return@filter false
+        if (ins.opcode !in QUOTED_COMPOSER_INVOKES) return@filter false
+        val ref = ins.getReference<MethodReference>() ?: return@filter false
+        if (!ref.definingClass.startsWith("Landroidx/compose/runtime/") ||
+            ref.returnType != "Z" ||
+            ref.parameterTypes.map(CharSequence::toString) != listOf(QUOTED_OBJECT_DESCRIPTOR)
+        ) return@filter false
+        val argReg = ins.registersUsed.getOrNull(1) ?: return@filter false
+        watchedReads.any { (readIdx, readReg) ->
+            instructions.valueReachesRegister(readIdx, readReg, idx, argReg)
+        }
+    }
+    val hookIndex = composerChangedCalls.minOfOrNull { it.index }
+        ?: throw PatchException("NewX nested-quote Composer.changed check not found after field reads in $bodyMethod")
+
+    for ((readIdx, readReg) in watchedReads) {
+        if (!instructions.valueReachesRegister(readIdx, readReg, hookIndex, readReg)) {
+            throw PatchException(
+                "NewX nested-quote register v$readReg was overwritten before Composer check in $bodyMethod",
+            )
+        }
+    }
+
+    bodyMethod.insertHook(
+        index = hookIndex,
+        excludedRegisters = setOf(textReg, rangeReg, entityListReg),
+        relocateBranchTargets = true,
+    ) {
+        emitQuotedTranslationHook(
+            translatorMethodName = "translateNestedQuotedPost",
+            textReg = textReg,
+            rangeReg = rangeReg,
+            entityListReg = entityListReg,
+            rangeDescriptor = rangeDescriptor,
+            entityListDescriptor = entityListDescriptor,
+        )
+    }
+}
+
 private fun hookQuotedPostComposable(
     method: MutableMethod,
     rangeDescriptor: String,
@@ -205,55 +340,77 @@ private fun hookQuotedPostComposable(
         throw PatchException("NewX quoted-post parameter register was copied before startRestartGroup in $method")
     }
 
-    method.insertHook(index = hookIndex, relocateBranchTargets = true) {
-        val resultReg = scratchRegister(RegisterLimit.FOUR_BIT)
-        val arg1Reg = scratchRegister(RegisterLimit.FOUR_BIT)
-        val arg2Reg = scratchRegister(RegisterLimit.FOUR_BIT)
-
-        move(resultReg, textReg, QUOTED_STRING_DESCRIPTOR)
-        move(arg1Reg, rangeReg, QUOTED_OBJECT_DESCRIPTOR)
-        move(arg2Reg, entityListReg, QUOTED_OBJECT_DESCRIPTOR)
-        invokeStatic(
-            methodReference(
-                "$QUOTED_TRANSLATOR_DESCRIPTOR->translateQuotedPost(" +
-                    "$QUOTED_STRING_DESCRIPTOR$QUOTED_OBJECT_DESCRIPTOR$QUOTED_OBJECT_DESCRIPTOR)$QUOTED_OBJECT_DESCRIPTOR",
-            ),
-            resultReg,
-            arg1Reg,
-            arg2Reg,
+    method.insertHook(
+        index = hookIndex,
+        excludedRegisters = setOf(textReg, rangeReg, entityListReg),
+        relocateBranchTargets = true,
+    ) {
+        emitQuotedTranslationHook(
+            translatorMethodName = "translateQuotedPost",
+            textReg = textReg,
+            rangeReg = rangeReg,
+            entityListReg = entityListReg,
+            rangeDescriptor = rangeDescriptor,
+            entityListDescriptor = entityListDescriptor,
         )
-        moveResult(resultReg, QUOTED_OBJECT_DESCRIPTOR)
-        ifEqz(resultReg, Target.Original)
-
-        invokeStatic(
-            methodReference(
-                "$QUOTED_TRANSLATOR_DESCRIPTOR->resultText($QUOTED_OBJECT_DESCRIPTOR)$QUOTED_STRING_DESCRIPTOR",
-            ),
-            resultReg,
-        )
-        moveResult(arg1Reg, QUOTED_STRING_DESCRIPTOR)
-        move(textReg, arg1Reg, QUOTED_STRING_DESCRIPTOR)
-
-        invokeStatic(
-            methodReference(
-                "$QUOTED_TRANSLATOR_DESCRIPTOR->resultDisplayTextRange($QUOTED_OBJECT_DESCRIPTOR)$QUOTED_OBJECT_DESCRIPTOR",
-            ),
-            resultReg,
-        )
-        moveResult(arg1Reg, QUOTED_OBJECT_DESCRIPTOR)
-        checkCast(arg1Reg, rangeDescriptor)
-        move(rangeReg, arg1Reg, rangeDescriptor)
-
-        invokeStatic(
-            methodReference(
-                "$QUOTED_TRANSLATOR_DESCRIPTOR->resultEntityList($QUOTED_OBJECT_DESCRIPTOR)$QUOTED_OBJECT_DESCRIPTOR",
-            ),
-            resultReg,
-        )
-        moveResult(arg1Reg, QUOTED_OBJECT_DESCRIPTOR)
-        checkCast(arg1Reg, entityListDescriptor)
-        move(entityListReg, arg1Reg, entityListDescriptor)
     }
+}
+
+private fun Block.emitQuotedTranslationHook(
+    translatorMethodName: String,
+    textReg: Int,
+    rangeReg: Int,
+    entityListReg: Int,
+    rangeDescriptor: String,
+    entityListDescriptor: String,
+) {
+    val resultReg = scratchRegister(RegisterLimit.FOUR_BIT)
+    val arg1Reg = scratchRegister(RegisterLimit.FOUR_BIT)
+    val arg2Reg = scratchRegister(RegisterLimit.FOUR_BIT)
+
+    move(resultReg, textReg, QUOTED_STRING_DESCRIPTOR)
+    move(arg1Reg, rangeReg, QUOTED_OBJECT_DESCRIPTOR)
+    move(arg2Reg, entityListReg, QUOTED_OBJECT_DESCRIPTOR)
+    invokeStatic(
+        methodReference(
+            "$QUOTED_TRANSLATOR_DESCRIPTOR->$translatorMethodName(" +
+                "$QUOTED_STRING_DESCRIPTOR$QUOTED_OBJECT_DESCRIPTOR$QUOTED_OBJECT_DESCRIPTOR)$QUOTED_OBJECT_DESCRIPTOR",
+        ),
+        resultReg,
+        arg1Reg,
+        arg2Reg,
+    )
+    moveResult(resultReg, QUOTED_OBJECT_DESCRIPTOR)
+    ifEqz(resultReg, Target.Original)
+
+    invokeStatic(
+        methodReference(
+            "$QUOTED_TRANSLATOR_DESCRIPTOR->resultText($QUOTED_OBJECT_DESCRIPTOR)$QUOTED_STRING_DESCRIPTOR",
+        ),
+        resultReg,
+    )
+    moveResult(arg1Reg, QUOTED_STRING_DESCRIPTOR)
+    move(textReg, arg1Reg, QUOTED_STRING_DESCRIPTOR)
+
+    invokeStatic(
+        methodReference(
+            "$QUOTED_TRANSLATOR_DESCRIPTOR->resultDisplayTextRange($QUOTED_OBJECT_DESCRIPTOR)$QUOTED_OBJECT_DESCRIPTOR",
+        ),
+        resultReg,
+    )
+    moveResult(arg1Reg, QUOTED_OBJECT_DESCRIPTOR)
+    checkCast(arg1Reg, rangeDescriptor)
+    move(rangeReg, arg1Reg, rangeDescriptor)
+
+    invokeStatic(
+        methodReference(
+            "$QUOTED_TRANSLATOR_DESCRIPTOR->resultEntityList($QUOTED_OBJECT_DESCRIPTOR)$QUOTED_OBJECT_DESCRIPTOR",
+        ),
+        resultReg,
+    )
+    moveResult(arg1Reg, QUOTED_OBJECT_DESCRIPTOR)
+    checkCast(arg1Reg, entityListDescriptor)
+    move(entityListReg, arg1Reg, entityListDescriptor)
 }
 
 private fun MutableMethod.withQuotedLocals(owner: MutableClass, locals: Int): MutableMethod {

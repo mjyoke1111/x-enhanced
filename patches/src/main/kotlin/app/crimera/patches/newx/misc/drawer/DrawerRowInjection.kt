@@ -21,6 +21,8 @@ import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction3rc
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
+import java.util.BitSet
+
 private const val FUNCTION0_DESCRIPTOR = "Lkotlin/jvm/functions/Function0;"
 private const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 private const val STRING_DESCRIPTOR = "Ljava/lang/String;"
@@ -57,7 +59,7 @@ private class DrawerRowInjectionState {
     private val blocks = mutableListOf<IconGatedRowBlock>()
 
     fun reset() = synchronized(this) {
-        model = null
+        // DrawerItemModel is read-only metadata per APK (`ApkScoped`), so retain a cached model.
         blocks.clear()
     }
 
@@ -258,63 +260,143 @@ internal fun MutableMethod.requireRegistersDeadAt(index: Int, registers: List<In
     val code = instructions.toList()
     val edges = code.controlFlowEdges(implementation?.tryBlocks.orEmpty())
         ?: throw PatchException("$label: control flow of $this is not analyzable")
-    val liveIn = MutableList<Set<Int>>(code.size) { emptySet() }
+    if (code.isEmpty()) return
+
+    var maxReg = (implementation?.registerCount ?: 0) - 1
+    for (r in registers) {
+        if (r > maxReg) maxReg = r
+    }
+
+    if (maxReg < 64) {
+        val readMasks = LongArray(code.size)
+        val killMasks = LongArray(code.size)
+        for (i in code.indices) {
+            val insn = code[i]
+            val pureDest = insn.pureWriteDestination()
+            val isWide = insn.opcode.setsWideRegister()
+            if (pureDest == null) {
+                var rMask = 0L
+                for (r in insn.registersUsed) {
+                    if (r < 64) rMask = rMask or (1L shl r)
+                }
+                readMasks[i] = rMask
+            } else {
+                var kMask = 1L shl pureDest
+                if (isWide && pureDest + 1 < 64) kMask = kMask or (1L shl (pureDest + 1))
+                killMasks[i] = kMask
+                val source = (insn as? TwoRegisterInstruction)?.registerB
+                if (source != null && source < 64) {
+                    var rMask = 1L shl source
+                    if (isWide && source + 1 < 64 && insn.opcode in WIDE_MOVE_OPCODES) {
+                        rMask = rMask or (1L shl (source + 1))
+                    }
+                    readMasks[i] = rMask
+                }
+            }
+        }
+
+        val liveIn = LongArray(code.size)
+        var changed = true
+        while (changed) {
+            changed = false
+            for (current in code.indices.reversed()) {
+                var normalOut = 0L
+                var exceptionalOut = 0L
+                for (edge in edges[current]) {
+                    if (edge.exceptional) exceptionalOut = exceptionalOut or liveIn[edge.target]
+                    else normalOut = normalOut or liveIn[edge.target]
+                }
+                val next = readMasks[current] or (normalOut and killMasks[current].inv()) or exceptionalOut
+                if (next != liveIn[current]) {
+                    liveIn[current] = next
+                    changed = true
+                }
+            }
+        }
+
+        val liveAtIndex = if (index in liveIn.indices) liveIn[index] else 0L
+        var targetMask = 0L
+        for (r in registers) targetMask = targetMask or (1L shl r)
+        val liveBits = liveAtIndex and targetMask
+        if (liveBits != 0L) {
+            val live = registers.filter { (liveBits and (1L shl it)) != 0L }.distinct().sorted()
+            throw PatchException(
+                "$label overwrites ${live.joinToString { "v$it" }} still read after index $index in $this",
+            )
+        }
+        return
+    }
+
+    val bitCount = maxReg + 1
+    val readSets = Array(code.size) { BitSet(bitCount) }
+    val killSets = Array(code.size) { BitSet(bitCount) }
+    for (i in code.indices) {
+        val insn = code[i]
+        val pureDest = insn.pureWriteDestination()
+        val isWide = insn.opcode.setsWideRegister()
+        if (pureDest == null) {
+            for (r in insn.registersUsed) readSets[i].set(r)
+        } else {
+            killSets[i].set(pureDest)
+            if (isWide) killSets[i].set(pureDest + 1)
+            val source = (insn as? TwoRegisterInstruction)?.registerB
+            if (source != null) {
+                readSets[i].set(source)
+                if (isWide && insn.opcode in WIDE_MOVE_OPCODES) readSets[i].set(source + 1)
+            }
+        }
+    }
+
+    val liveIn = Array(code.size) { BitSet(bitCount) }
+    val normalOut = BitSet(bitCount)
+    val exceptionalOut = BitSet(bitCount)
+    val next = BitSet(bitCount)
     var changed = true
     while (changed) {
         changed = false
         for (current in code.indices.reversed()) {
-            val instruction = code[current]
-            val normalOut = mutableSetOf<Int>()
-            val exceptionalOut = mutableSetOf<Int>()
-            edges[current].forEach { edge ->
-                if (edge.exceptional) exceptionalOut += liveIn[edge.target] else normalOut += liveIn[edge.target]
+            normalOut.clear()
+            exceptionalOut.clear()
+            for (edge in edges[current]) {
+                if (edge.exceptional) exceptionalOut.or(liveIn[edge.target])
+                else normalOut.or(liveIn[edge.target])
             }
-            val next = instruction.readRegisters() + (normalOut - instruction.killedRegisters()) + exceptionalOut
+            next.clear()
+            next.or(normalOut)
+            next.andNot(killSets[current])
+            next.or(readSets[current])
+            next.or(exceptionalOut)
             if (next != liveIn[current]) {
-                liveIn[current] = next
+                liveIn[current].clear()
+                liveIn[current].or(next)
                 changed = true
             }
         }
     }
-    val live = liveIn.getOrElse(index) { emptySet() }.intersect(registers.toSet())
-    if (live.isNotEmpty()) {
-        throw PatchException(
-            "$label overwrites ${live.sorted().joinToString { "v$it" }} still read after index $index in $this",
-        )
-    }
-}
-
-/**
- * Registers an instruction reads. A pure write reads its source register (if any) and never its
- * destination, unless source and destination overlap (e.g. `iget v0, v0` or overlapping wide move).
- */
-private fun Instruction.readRegisters(): Set<Int> {
-    if (pureWriteDestination() == null) return registersUsed.toSet()
-    val isWide = opcode.setsWideRegister()
-    val source = (this as? TwoRegisterInstruction)?.registerB
-    return when {
-        source == null -> emptySet()
-        isWide && opcode in WIDE_MOVE_OPCODES -> setOf(source, source + 1)
-        else -> setOf(source)
+    val liveAtIndex = if (index in liveIn.indices) liveIn[index] else null
+    if (liveAtIndex != null) {
+        val live = registers.filter { liveAtIndex.get(it) }.distinct().sorted()
+        if (live.isNotEmpty()) {
+            throw PatchException(
+                "$label overwrites ${live.joinToString { "v$it" }} still read after index $index in $this",
+            )
+        }
     }
 }
 
 private val WIDE_MOVE_OPCODES = setOf(Opcode.MOVE_WIDE, Opcode.MOVE_WIDE_FROM16, Opcode.MOVE_WIDE_16)
 
-/** Registers an instruction overwrites without reading them (the destination of a pure write). */
-private fun Instruction.killedRegisters(): Set<Int> {
-    val destination = pureWriteDestination() ?: return emptySet()
-    return if (opcode.setsWideRegister()) setOf(destination, destination + 1) else setOf(destination)
+private val PURE_WRITE_OPCODES: Set<Opcode> by lazy {
+    Opcode.values().filter { op ->
+        val name = op.name.uppercase().replace('-', '_').replace('/', '_')
+        name.startsWith("CONST") || name.startsWith("SGET") || name.startsWith("IGET") ||
+            name == "NEW_INSTANCE" || name.startsWith("MOVE")
+    }.toHashSet()
 }
 
 /** Destination of an instruction that only writes it: constants, static/instance reads, moves, results. */
 private fun Instruction.pureWriteDestination(): Int? {
-    // dexlib2 names opcodes in smali form ("move-object/from16"); compare against the enum spelling.
-    val name = opcode.name.uppercase().replace('-', '_').replace('/', '_')
-    val pure =
-        name.startsWith("CONST") || name.startsWith("SGET") || name.startsWith("IGET") ||
-            name == "NEW_INSTANCE" || name.startsWith("MOVE")
-    if (!pure) return null
+    if (opcode !in PURE_WRITE_OPCODES) return null
     return when (this) {
         is Instruction22x -> registerA
         is TwoRegisterInstruction -> registerA

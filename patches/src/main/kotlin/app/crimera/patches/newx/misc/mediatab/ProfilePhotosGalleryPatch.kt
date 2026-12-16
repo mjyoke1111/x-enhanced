@@ -16,10 +16,11 @@ import app.crimera.patches.newx.settings.newXSettings
 import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.settings.settingStrings
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
-import app.crimera.patches.common.scopedMatchAll
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.fieldAccess
 import app.morphe.patcher.methodCall
+import app.morphe.util.containsMethodCall
+import app.morphe.util.matchAllInClasses
 import app.crimera.bytecode.Block
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.fieldReference
@@ -211,38 +212,93 @@ private fun parameterRegister(method: Method, index: Int): Int {
     return register
 }
 
-private fun allClassDefs(): List<ClassDef> =
-    buildList {
-        classDefForEach { add(it) }
-    }
+private class Pass1DexBuckets {
+    val timelineModelEnums = ArrayList<ClassDef>()
+    val immutableListInterfaces = ArrayList<ClassDef>()
+    val composeUnitEnums = ArrayList<ClassDef>()
+    val composeLayoutInterfaces = ArrayList<ClassDef>()
+    val paddingImplCandidates = ArrayList<ClassDef>()
+    val viewInteropClasses = ArrayList<ClassDef>()
+    val bottomPagingClasses = ArrayList<ClassDef>()
+    val urtUiClasses = ArrayList<ClassDef>()
+}
 
-private fun resolveTimelineType(classDefs: List<ClassDef>): ResolvedTimelineType {
-    val candidates = buildList {
-        classDefs
-            .filter { classDef ->
-                isDirectDescriptorInScope(classDef.type, TIMELINE_MODEL_SCOPE) &&
+private fun collectPass1DexBuckets(): Pass1DexBuckets {
+    val buckets = Pass1DexBuckets()
+    val fourFloatParams = List(PADDING_SIDE_COUNT) { FLOAT_DESCRIPTOR }
+    classDefForEach { classDef ->
+        val type = classDef.type
+        when {
+            type.startsWith(URT_UI_SCOPE) -> buckets.urtUiClasses.add(classDef)
+            type.startsWith(BOTTOM_PAGING_SCOPE) -> buckets.bottomPagingClasses.add(classDef)
+            type.startsWith(VIEW_INTEROP_SCOPE) -> buckets.viewInteropClasses.add(classDef)
+            type.startsWith(TIMELINE_MODEL_SCOPE) -> {
+                if (isDirectDescriptorInScope(type, TIMELINE_MODEL_SCOPE) &&
                     classDef.superclass == ENUM_DESCRIPTOR
+                ) {
+                    buckets.timelineModelEnums.add(classDef)
+                }
             }
-            .forEach { classDef ->
-                classDef.fields
-                    .filter { field ->
-                        field.name == PHOTOS_ENUM_NAME &&
-                            AccessFlags.STATIC.isSet(field.accessFlags) &&
-                            field.type == classDef.type
-                    }
-                    .forEach { field -> add(classDef.type to field.toString()) }
+            type.startsWith(IMMUTABLE_LIST_SCOPE) -> {
+                if (isDirectDescriptorInScope(type, IMMUTABLE_LIST_SCOPE) &&
+                    AccessFlags.INTERFACE.isSet(classDef.accessFlags)
+                ) {
+                    buckets.immutableListInterfaces.add(classDef)
+                }
             }
+            type.startsWith(COMPOSE_UNIT_SCOPE) -> {
+                if (isDirectDescriptorInScope(type, COMPOSE_UNIT_SCOPE) &&
+                    classDef.superclass == ENUM_DESCRIPTOR
+                ) {
+                    buckets.composeUnitEnums.add(classDef)
+                }
+            }
+            type.startsWith(COMPOSE_LAYOUT_SCOPE) -> {
+                if (isDirectDescriptorInScope(type, COMPOSE_LAYOUT_SCOPE) &&
+                    AccessFlags.INTERFACE.isSet(classDef.accessFlags)
+                ) {
+                    buckets.composeLayoutInterfaces.add(classDef)
+                }
+            }
+        }
+
+        if (!AccessFlags.INTERFACE.isSet(classDef.accessFlags) &&
+            classDef.interfaces.isNotEmpty() &&
+            classDef.fields.count { field ->
+                !AccessFlags.STATIC.isSet(field.accessFlags) && field.type == FLOAT_DESCRIPTOR
+            } == PADDING_SIDE_COUNT &&
+            classDef.methods.any { method ->
+                method.name == "<init>" &&
+                    method.returnType == VOID_DESCRIPTOR &&
+                    method.parameterDescriptors() == fourFloatParams
+            }
+        ) {
+            buckets.paddingImplCandidates.add(classDef)
+        }
+    }
+    return buckets
+}
+
+private fun resolveTimelineType(timelineModelEnums: List<ClassDef>): ResolvedTimelineType {
+    val candidates = buildList {
+        timelineModelEnums.forEach { classDef ->
+            classDef.fields
+                .filter { field ->
+                    field.name == PHOTOS_ENUM_NAME &&
+                        AccessFlags.STATIC.isSet(field.accessFlags) &&
+                        field.type == classDef.type
+                }
+                .forEach { field -> add(classDef.type to field.toString()) }
+        }
     }
     val (classType, photosField) =
         requireExactlyOne("NewX USER_PROFILE_PHOTOS enum", candidates)
     return ResolvedTimelineType(classType, photosField)
 }
 
-private fun resolveTimelineListDescriptor(classDefs: List<ClassDef>): String {
-    val candidates = classDefs.filter { classDef ->
-        isDirectDescriptorInScope(classDef.type, IMMUTABLE_LIST_SCOPE) &&
-            AccessFlags.INTERFACE.isSet(classDef.accessFlags) &&
-            classDef.interfaces.any { it.toString() == LIST_DESCRIPTOR } &&
+private fun resolveTimelineListDescriptor(immutableListInterfaces: List<ClassDef>): String {
+    val candidates = immutableListInterfaces.filter { classDef ->
+        classDef.interfaces.any { it.toString() == LIST_DESCRIPTOR } &&
             classDef.methods.count { method ->
                 method.name == OBJECT_LIST_METHOD &&
                     method.returnType == classDef.type &&
@@ -252,29 +308,30 @@ private fun resolveTimelineListDescriptor(classDefs: List<ClassDef>): String {
     return requireExactlyOne("NewX immutable timeline list interface", candidates).type
 }
 
-private fun resolveComposeContracts(classDefs: List<ClassDef>): ResolvedComposeContracts {
+private fun resolveComposeContracts(
+    composeUnitEnums: List<ClassDef>,
+    composeLayoutInterfaces: List<ClassDef>,
+    paddingImplCandidates: List<ClassDef>,
+    viewInteropClasses: List<ClassDef>,
+): ResolvedComposeContracts {
     // Callers share one class snapshot per execute phase; the four sub-resolvers below
     // already reuse it, so no additional traversal happens here.
     // LayoutDirection is the Compose ui.unit enum exposing Ltr/Rtl. Its obfuscated
     // descriptor is not stable, so resolve it from its (preserved) enum members.
     val layoutDirection = requireExactlyOne(
         "NewX Compose LayoutDirection enum",
-        classDefs.filter { classDef ->
-            isDirectDescriptorInScope(classDef.type, COMPOSE_UNIT_SCOPE) &&
-                classDef.superclass == ENUM_DESCRIPTOR &&
-                classDef.fields
-                    .filter { it.type == classDef.type }
-                    .map { it.name }
-                    .toSet() == setOf(LAYOUT_DIRECTION_LTR, LAYOUT_DIRECTION_RTL)
+        composeUnitEnums.filter { classDef ->
+            classDef.fields
+                .filter { it.type == classDef.type }
+                .map { it.name }
+                .toSet() == setOf(LAYOUT_DIRECTION_LTR, LAYOUT_DIRECTION_RTL)
         },
     ).type
-    val paddingCandidates = classDefs.filter { classDef ->
-        isDirectDescriptorInScope(classDef.type, COMPOSE_LAYOUT_SCOPE) &&
-            AccessFlags.INTERFACE.isSet(classDef.accessFlags) &&
-            classDef.methods.count { method ->
-                method.returnType == FLOAT_DESCRIPTOR &&
-                    method.parameterTypes.isEmpty()
-            } == 2 &&
+    val paddingCandidates = composeLayoutInterfaces.filter { classDef ->
+        classDef.methods.count { method ->
+            method.returnType == FLOAT_DESCRIPTOR &&
+                method.parameterTypes.isEmpty()
+        } == 2 &&
             classDef.methods.count { method ->
                 method.returnType == FLOAT_DESCRIPTOR &&
                     method.parameterDescriptors() == listOf(layoutDirection)
@@ -284,18 +341,8 @@ private fun resolveComposeContracts(classDefs: List<ClassDef>): ResolvedComposeC
         requireExactlyOne("NewX PaddingValues interface", paddingCandidates)
     val paddingDescriptor = paddingInterface.type
 
-    val paddingImplementations = classDefs.filter { classDef ->
-        classDef.interfaces.any { it.toString() == paddingDescriptor } &&
-            classDef.fields.count { field ->
-                !AccessFlags.STATIC.isSet(field.accessFlags) &&
-                    field.type == FLOAT_DESCRIPTOR
-            } == PADDING_SIDE_COUNT &&
-            classDef.methods.any { method ->
-                method.name == "<init>" &&
-                    method.returnType == VOID_DESCRIPTOR &&
-                    method.parameterDescriptors() ==
-                        List(PADDING_SIDE_COUNT) { FLOAT_DESCRIPTOR }
-            }
+    val paddingImplementations = paddingImplCandidates.filter { classDef ->
+        classDef.interfaces.any { it.toString() == paddingDescriptor }
     }
     val paddingImplementation =
         requireExactlyOne("NewX PaddingValues four-side implementation", paddingImplementations)
@@ -363,7 +410,7 @@ private fun resolveComposeContracts(classDefs: List<ClassDef>): ResolvedComposeC
     val paddingTop = resolveAccessor(fieldsByParameter.getValue(1), "top")
     val paddingBottom = resolveAccessor(fieldsByParameter.getValue(3), "bottom")
 
-    val androidViewCandidates = classDefs.filter { it.type.startsWith(VIEW_INTEROP_SCOPE) }.flatMap { classDef ->
+    val androidViewCandidates = viewInteropClasses.flatMap { classDef ->
         classDef.methods.filter { method ->
             AccessFlags.STATIC.isSet(method.accessFlags) &&
                 method.returnType == VOID_DESCRIPTOR &&
@@ -395,17 +442,13 @@ private fun resolveComposeContracts(classDefs: List<ClassDef>): ResolvedComposeC
 }
 
 
-private fun resolvePagingEvent(classDefs: List<ClassDef>): ResolvedPagingEvent {
-    val dispatchCandidates = classDefs.flatMap { classDef ->
-        if (!classDef.type.startsWith(BOTTOM_PAGING_SCOPE)) {
-            emptyList()
-        } else {
-            classDef.methods.filter { method ->
-                !AccessFlags.STATIC.isSet(method.accessFlags) &&
-                    method.returnType == VOID_DESCRIPTOR &&
-                    method.parameterDescriptors().size == 1 &&
-                    method.parameterDescriptors().single().startsWith(PAGING_SCOPE)
-            }
+private fun resolvePagingEvent(bottomPagingClasses: List<ClassDef>): ResolvedPagingEvent {
+    val dispatchCandidates = bottomPagingClasses.flatMap { classDef ->
+        classDef.methods.filter { method ->
+            !AccessFlags.STATIC.isSet(method.accessFlags) &&
+                method.returnType == VOID_DESCRIPTOR &&
+                method.parameterDescriptors().size == 1 &&
+                method.parameterDescriptors().single().startsWith(PAGING_SCOPE)
         }
     }
     val dispatch =
@@ -524,29 +567,41 @@ private fun resolvePagingEvent(classDefs: List<ClassDef>): ResolvedPagingEvent {
     val stateFlowGetterCall = stateFlowGetter.toNativeCall()
 
     // The trigger reads the paginator state, so only methods calling the state interface are checked.
-    val nativeTriggerCandidates =
-        Fingerprint(filters = listOf(methodCall(definingClass = stateInterface.type)))
-            .matchAllOrNull().orEmpty().map { it.originalMethod }.filter { method ->
-                if (method.returnType != VOID_DESCRIPTOR) return@filter false
-                val parameters = method.parameterDescriptors()
-                val legacy = !AccessFlags.STATIC.isSet(method.accessFlags) &&
-                    parameters.size == 5 &&
-                    parameters[0] == stateInterface.type &&
-                    isDirectDescriptorInScope(parameters[1], COMPOSE_LAZY_SCOPE) &&
-                    parameters[2] == FUNCTION2 &&
-                    parameters[3] == COMPOSER &&
-                    parameters[4] == INT_DESCRIPTOR
-                val outlined = AccessFlags.STATIC.isSet(method.accessFlags) &&
-                    method.definingClass.startsWith(BOTTOM_PAGING_SCOPE) &&
-                    parameters.size == 6 &&
-                    parameters[0] == INT_DESCRIPTOR &&
-                    isDirectDescriptorInScope(parameters[1], COMPOSE_LAZY_SCOPE) &&
-                    parameters[2] == COMPOSER &&
-                    parameters[3] == stateInterface.type &&
-                    parameters[4] == "Lkotlin/jvm/functions/Function0;" &&
-                    parameters[5] == FUNCTION2
-                legacy || outlined
+    val legacyTriggerCandidates =
+        Fingerprint(
+            returnType = VOID_DESCRIPTOR,
+            custom = { method, _ ->
+                !AccessFlags.STATIC.isSet(method.accessFlags) &&
+                    method.parameterTypes.size == 5 &&
+                    method.parameterTypes[0].toString() == stateInterface.type &&
+                    method.parameterTypes[2].toString() == FUNCTION2 &&
+                    method.parameterTypes[3].toString() == COMPOSER &&
+                    method.parameterTypes[4].toString() == INT_DESCRIPTOR &&
+                    isDirectDescriptorInScope(method.parameterTypes[1].toString(), COMPOSE_LAZY_SCOPE)
+            },
+            filters = listOf(methodCall(definingClass = stateInterface.type)),
+        ).matchAllOrNull().orEmpty().map { it.originalMethod }
+
+    val outlinedTriggerCandidates = buildList {
+        bottomPagingClasses.forEach { classDef ->
+            classDef.methods.forEach { method ->
+                if (AccessFlags.STATIC.isSet(method.accessFlags) &&
+                    method.returnType == VOID_DESCRIPTOR &&
+                    method.parameterTypes.size == 6 &&
+                    method.parameterTypes[0].toString() == INT_DESCRIPTOR &&
+                    method.parameterTypes[2].toString() == COMPOSER &&
+                    method.parameterTypes[3].toString() == stateInterface.type &&
+                    method.parameterTypes[4].toString() == "Lkotlin/jvm/functions/Function0;" &&
+                    method.parameterTypes[5].toString() == FUNCTION2 &&
+                    isDirectDescriptorInScope(method.parameterTypes[1].toString(), COMPOSE_LAZY_SCOPE) &&
+                    method.containsMethodCall(definingClass = stateInterface.type)
+                ) {
+                    add(method)
+                }
             }
+        }
+    }
+    val nativeTriggerCandidates = legacyTriggerCandidates + outlinedTriggerCandidates
     val nativeTrigger =
         requireExactlyOne("NewX native bottom paginator scroll trigger for ${stateInterface.type}", nativeTriggerCandidates)
     val triggerStateMethods =
@@ -1018,15 +1073,93 @@ private fun classImplements(classType: String, target: String, seen: Set<String>
     return classDef.interfaces.any { classImplements(it, target, seen + classType) }
 }
 
+private class Pass2DexBuckets {
+    val urtPostClasses = ArrayList<ClassDef>()
+    val timelineModelClasses = ArrayList<ClassDef>()
+    val itemEventShapes = ArrayList<Triple<String, FieldReference, String>>()
+    val dispatcherCandidateClasses = ArrayList<ClassDef>()
+    val subtypesByInterface = HashMap<String, MutableList<String>>()
+    val subtypesBySuperclass = HashMap<String, MutableList<String>>()
+}
+
+private fun isSkippableFrameworkDescriptor(type: String): Boolean =
+    type.startsWith("Ljava/") ||
+        type.startsWith("Ljavax/") ||
+        type.startsWith("Landroid/") ||
+        type.startsWith("Landroidx/") ||
+        type.startsWith("Ldalvik/") ||
+        type.startsWith("Lapp/morphe/")
+
+private fun collectPass2DexBuckets(): Pass2DexBuckets {
+    val buckets = Pass2DexBuckets()
+    classDefForEach { classDef ->
+        val type = classDef.type
+        if (type.startsWith(URT_POST_SCOPE)) {
+            buckets.urtPostClasses.add(classDef)
+        } else if (type.startsWith(TIMELINE_MODEL_SCOPE)) {
+            buckets.timelineModelClasses.add(classDef)
+        }
+
+        if (isSkippableFrameworkDescriptor(type)) return@classDefForEach
+
+        val hasInterfaces = classDef.interfaces.isNotEmpty()
+        val superclass = classDef.superclass
+        if (hasInterfaces) {
+            classDef.interfaces.forEach { iface ->
+                buckets.subtypesByInterface.getOrPut(iface.toString(), ::ArrayList).add(type)
+            }
+        }
+        if (superclass != null && superclass != OBJECT && superclass != ENUM_DESCRIPTOR) {
+            buckets.subtypesBySuperclass.getOrPut(superclass, ::ArrayList).add(type)
+        }
+
+        if (AccessFlags.FINAL.isSet(classDef.accessFlags) &&
+            !AccessFlags.INTERFACE.isSet(classDef.accessFlags) &&
+            !AccessFlags.ABSTRACT.isSet(classDef.accessFlags)
+        ) {
+            var instanceFieldCount = 0
+            var candidateField: FieldReference? = null
+            for (field in classDef.fields) {
+                if (!AccessFlags.STATIC.isSet(field.accessFlags)) {
+                    instanceFieldCount++
+                    if (instanceFieldCount == 1) {
+                        candidateField = field
+                    } else {
+                        break
+                    }
+                }
+            }
+            if (instanceFieldCount == 1 && candidateField != null &&
+                candidateField.type.startsWith(TIMELINE_MODEL_SCOPE)
+            ) {
+                buckets.itemEventShapes.add(Triple(type, candidateField, candidateField.type))
+            }
+        }
+
+        val hasObjectInstanceField = classDef.fields.any { field ->
+            !AccessFlags.STATIC.isSet(field.accessFlags) && field.type.startsWith("L")
+        }
+        if (hasObjectInstanceField &&
+            classDef.methods.any { method ->
+                !AccessFlags.STATIC.isSet(method.accessFlags) &&
+                    method.returnType == VOID_DESCRIPTOR &&
+                    method.parameterTypes.size == 1
+            }
+        ) {
+            buckets.dispatcherCandidateClasses.add(classDef)
+        }
+    }
+    return buckets
+}
+
 private fun resolveNativePhotoViewerTarget(
-    classDefs: List<ClassDef>,
+    urtPostClasses: List<ClassDef>,
     timelineListDescriptor: String,
 ): NativePhotoViewerTarget {
     // Read-only discovery over the shared snapshot: mutable proxies are materialized
     // only for the resolved winners below, not for every class in URT_POST_SCOPE.
     val dispatchCandidates = buildList {
-        classDefs.forEach { classDef ->
-            if (!classDef.type.startsWith(URT_POST_SCOPE)) return@forEach
+        urtPostClasses.forEach { classDef ->
             classDef.methods
                 .filter {
                     it.name == "invoke" &&
@@ -1424,7 +1557,7 @@ private fun Block.itemClickViewerInstructions(
 
 private fun resolveItemClickViewerTargets(
     event: NativePhotoViewerTarget,
-    classDefs: List<ClassDef>,
+    buckets: Pass2DexBuckets,
 ): Pair<List<ItemClickViewerTarget>, List<ItemMediaDelegate>> {
     // The gallery tap invokes the timeline item-click callback, which wraps the item
     // in an item-click event (x0 wrapping the o0 item) and dispatches it to the URT
@@ -1448,15 +1581,11 @@ private fun resolveItemClickViewerTargets(
 
     // Reverse supertype edges answer which types have a target in their closure without building
     // the closure of every class. Like closure(), a type that is not a class is not followed.
-    val subtypesByInterface = HashMap<String, MutableList<String>>()
-    val subtypesBySuperclass = HashMap<String, MutableList<String>>()
-    classDefs.forEach { classDef ->
-        classDef.interfaces.forEach { subtypesByInterface.getOrPut(it.toString(), ::ArrayList).add(classDef.type) }
-        classDef.superclass?.let { subtypesBySuperclass.getOrPut(it, ::ArrayList).add(classDef.type) }
-    }
+    val subtypesByInterface = buckets.subtypesByInterface
+    val subtypesBySuperclass = buckets.subtypesBySuperclass
     val implementorsCache = mutableMapOf<String, Set<String>>()
     fun implementors(target: String): Set<String> = implementorsCache.getOrPut(target) {
-        val result = mutableSetOf<String>()
+        val result = linkedSetOf<String>()
         val pending = ArrayDeque<String>()
         fun add(type: String) {
             if (result.add(type)) pending.addLast(type)
@@ -1482,24 +1611,7 @@ private fun resolveItemClickViewerTargets(
     // is an interface that a media holder also implements. On this target that is x0.a:o0
     // with the j1 timeline item delegating its u5 media contract to its o6 holder field.
     data class ItemEvent(val field: String, val eventType: String, val itemType: String)
-    // The structural prefilter is pure and runs in parallel; the closure checks below use the
-    // memoized (single-threaded) closure map, so they stay serial over the few survivors.
-    val itemEventShapes = classDefs.flatMapParallel { classDef ->
-        if (!AccessFlags.FINAL.isSet(classDef.accessFlags)) return@flatMapParallel emptyList()
-        if (AccessFlags.INTERFACE.isSet(classDef.accessFlags)) return@flatMapParallel emptyList()
-        if (AccessFlags.ABSTRACT.isSet(classDef.accessFlags)) return@flatMapParallel emptyList()
-        val instanceFields = classDef.fields.filter { !AccessFlags.STATIC.isSet(it.accessFlags) }
-        if (instanceFields.size != 1) return@flatMapParallel emptyList()
-        // newx-resolver-lint: allow raw-index because the size guard above skips non-candidate classes
-        val field = instanceFields[0]
-        val itemType = field.type
-        if (!itemType.startsWith("L")) return@flatMapParallel emptyList()
-        // The gallery tap wraps a timeline item model (o0 in the timelines scope),
-        // not a bare media holder (o6 is also wrapped elsewhere, e.g. NFL events).
-        if (!itemType.startsWith(TIMELINE_MODEL_SCOPE)) return@flatMapParallel emptyList()
-        listOf(Triple(classDef.type, field, itemType))
-    }
-    val itemEvents = itemEventShapes.mapNotNull { (type, field, itemType) ->
+    val itemEvents = buckets.itemEventShapes.mapNotNull { (type, field, itemType) ->
         val itemClass = classDefByOrNull(itemType) ?: return@mapNotNull null
         if (!AccessFlags.INTERFACE.isSet(itemClass.accessFlags)) return@mapNotNull null
         val heldByMediaHolder = implementors(itemType).any { holder -> holder in mediaHolders }
@@ -1517,11 +1629,10 @@ private fun resolveItemClickViewerTargets(
     // the w0 field for eb construction, and the fields that can hold the post model
     // (any field whose type the post model implements, e.g. j1.a:o6 for a q1 post).
     // Item types without media fall through to the original handler per tap.
-    val delegates = classDefs.mapNotNull { classDef ->
-        val type = classDef.type
+    val delegates = implementors(itemEvent.itemType).mapNotNull { type ->
+        val classDef = classDefByOrNull(type) ?: return@mapNotNull null
         if (AccessFlags.INTERFACE.isSet(classDef.accessFlags)) return@mapNotNull null
         if (AccessFlags.ABSTRACT.isSet(classDef.accessFlags)) return@mapNotNull null
-        if (type !in implementors(itemEvent.itemType)) return@mapNotNull null
         val holderField = if (type in implementors(mediaOwner)) {
             null
         } else {
@@ -1531,7 +1642,7 @@ private fun resolveItemClickViewerTargets(
                     field.type in implementors(mediaOwner)
             }
             if (holderFields.size != 1) return@mapNotNull null
-            holderFields[0].toSmaliDescriptor()
+            requireExactlyOne("NewX gallery item-click holder field in $type", holderFields).toSmaliDescriptor()
         }
         val w0Fields = classDef.fields.filter { field ->
             !AccessFlags.STATIC.isSet(field.accessFlags) &&
@@ -1548,7 +1659,7 @@ private fun resolveItemClickViewerTargets(
         ItemMediaDelegate(
             itemType = type,
             holderField = holderField,
-            w0Field = w0Fields[0].toSmaliDescriptor(),
+            w0Field = requireExactlyOne("NewX gallery item-click w0 field in $type", w0Fields).toSmaliDescriptor(),
             postFields = postFields,
         )
     }
@@ -1569,16 +1680,24 @@ private fun resolveItemClickViewerTargets(
             classDefByOrNull(type)?.let { AccessFlags.INTERFACE.isSet(it.accessFlags) } == true
     }.toSet()
     val requiredDispatcherOwners = resolveRequiredItemEventDispatcherOwners(
-        classDefs = classDefs,
+        classDefs = buckets.dispatcherCandidateClasses,
         itemEventType = itemEvent.eventType,
         eventInterfaces = eventInterfaces,
         navigationOwner = navigationOwner,
     )
-    // Every target reads the item field, so only those methods are checked.
+    // Every target reads the item field, so only void instance 1-arg methods taking the event type are checked.
     val itemFieldOwner = itemEvent.field.substringBefore("->")
     val itemFieldName = itemEvent.field.substringAfter("->").substringBefore(":")
     val itemFieldType = itemEvent.field.substringAfter(":")
     val consumerCandidates = Fingerprint(
+        returnType = VOID_DESCRIPTOR,
+        custom = { method, _ ->
+            !AccessFlags.STATIC.isSet(method.accessFlags) &&
+                method.parameterTypes.size == 1 &&
+                method.parameterTypes[0].toString().let { param ->
+                    param == itemEvent.eventType || param in eventInterfaces
+                }
+        },
         filters = listOf(
             fieldAccess(
                 definingClass = itemFieldOwner,
@@ -1677,9 +1796,9 @@ internal fun resolveItemClickConsumerTargets(
 private fun patchItemClickPhotoViewer(timelineListDescriptor: String) {
     // Fresh snapshot: the timeline body and paging bridge above already mutated the dex,
     // so the pre-mutation snapshot from execute must not be reused here.
-    val classDefs = allClassDefs()
-    val event = resolveNativePhotoViewerTarget(classDefs, timelineListDescriptor)
-    val (targets, delegates) = resolveItemClickViewerTargets(event, classDefs)
+    val buckets = collectPass2DexBuckets()
+    val event = resolveNativePhotoViewerTarget(buckets.urtPostClasses, timelineListDescriptor)
+    val (targets, delegates) = resolveItemClickViewerTargets(event, buckets)
     targets.forEach { target ->
         val owner = mutableClassDefBy(target.ownerType)
         val method = requireExactlyOne(
@@ -1710,7 +1829,7 @@ private fun patchItemClickPhotoViewer(timelineListDescriptor: String) {
         "NewX gallery item-click item interface",
         targets.map { it.itemEventField.substringAfter(":") }.distinct(),
     )
-    patchGalleryPostBridges(event, itemInterface, classDefs)
+    patchGalleryPostBridges(event, itemInterface, buckets.timelineModelClasses)
 }
 
 /**
@@ -1719,13 +1838,13 @@ private fun patchItemClickPhotoViewer(timelineListDescriptor: String) {
  * are checked so a reordered formatter fails instead of binding a neighbouring field.
  */
 private fun resolveLabeledField(
-    classDefs: List<ClassDef>,
+    timelineModelClasses: List<ClassDef>,
     label: String,
     ownerInterface: String?,
     fieldType: String,
     semanticLabel: String,
 ): String {
-    val candidates = classDefs.mapNotNull { classDef ->
+    val candidates = timelineModelClasses.mapNotNull { classDef ->
         if (!classDef.type.startsWith(TIMELINE_MODEL_SCOPE)) return@mapNotNull null
         if (ownerInterface != null && classDef.interfaces.none { it.toString() == ownerInterface }) {
             return@mapNotNull null
@@ -1759,17 +1878,17 @@ private fun resolveLabeledField(
 private fun patchGalleryPostBridges(
     event: NativePhotoViewerTarget,
     itemInterface: String,
-    classDefs: List<ClassDef>,
+    timelineModelClasses: List<ClassDef>,
 ) {
     val moduleItemsField = resolveLabeledField(
-        classDefs,
+        timelineModelClasses,
         MODULE_LABEL,
         ownerInterface = itemInterface,
         fieldType = JAVA_LIST,
         semanticLabel = "NewX timeline module inner-content field",
     )
     val moduleItemContentField = resolveLabeledField(
-        classDefs,
+        timelineModelClasses,
         MODULE_ITEM_LABEL,
         ownerInterface = null,
         fieldType = itemInterface,
@@ -1978,17 +2097,22 @@ val newXProfilePhotosGalleryPatch =
         }
 
         execute {
-            // One shared snapshot for the pre-mutation resolvers below; the item-click
+            // One shared single-pass DEX classification for pre-mutation resolvers; the item-click
             // phase takes its own fresh snapshot after these mutations.
-            val classDefs = allClassDefs()
-            val timelineType = resolveTimelineType(classDefs)
-            val timelineListDescriptor = resolveTimelineListDescriptor(classDefs)
-            val compose = resolveComposeContracts(classDefs)
-            val pagingEvent = resolvePagingEvent(classDefs)
+            val buckets = collectPass1DexBuckets()
+            val timelineType = resolveTimelineType(buckets.timelineModelEnums)
+            val timelineListDescriptor = resolveTimelineListDescriptor(buckets.immutableListInterfaces)
+            val compose = resolveComposeContracts(
+                composeUnitEnums = buckets.composeUnitEnums,
+                composeLayoutInterfaces = buckets.composeLayoutInterfaces,
+                paddingImplCandidates = buckets.paddingImplCandidates,
+                viewInteropClasses = buckets.viewInteropClasses,
+            )
+            val pagingEvent = resolvePagingEvent(buckets.bottomPagingClasses)
 
             val match = requireExactlyOne(
                 label = "NewX profile Photos timeline body",
-                candidates = NewXTimelineBodyFingerprint.scopedMatchAll(),
+                candidates = NewXTimelineBodyFingerprint.matchAllInClasses(buckets.urtUiClasses),
             )
             val originalMethod = match.method
             val parameters = originalMethod.parameterDescriptors()

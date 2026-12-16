@@ -575,7 +575,7 @@
     <string name="piko_newx_translator_delete_message">This removes the custom translator and its saved API key.</string>
     <string name="piko_newx_translator_test_ok">Test OK: %1$s</string>
     <string name="piko_newx_translator_test_failed">Test failed: %1$s</string>
-    <string name="piko_newx_translator_google_summary">Free · translates post text</string>
+    <string name="piko_newx_translator_google_summary">Free · Google Translate with native batching</string>
     <string name="piko_newx_translator_fxtwitter_summary">Free · translates the whole post by ID</string>
     <string name="piko_newx_translator_field_name">Name</string>
     <string name="piko_newx_translator_field_url">URL</string>
@@ -1124,13 +1124,17 @@
     <string name="piko_newx_translation_dm_auto_title">Auto-translate Direct Messages</string>
     <string name="piko_newx_translation_dm_auto_summary">Automatically translates Direct Message bubbles written in other languages using your selected translator.</string>
     <string name="piko_newx_translator_bing_summary">Free · Microsoft Translator with native batching</string>
-    <string name="piko_newx_translator_lingva_summary">Free · privacy-friendly Google Translate proxy</string>
+    <string name="piko_newx_translator_lingva_summary">Free · Google Translate proxy (public servers may block; self-host supported)</string>
     <string name="piko_newx_translator_anthropic_hint">Anthropic Messages API, e.g. https://api.anthropic.com (sends x-api-key header).</string>
     <string name="piko_newx_translator_gemini_hint">Google Gemini REST API, e.g. https://generativelanguage.googleapis.com (sends x-goog-api-key header).</string>
     <string name="piko_newx_translator_deeplx_hint">Self-hosted DeepLX endpoint, e.g. http://localhost:1188 or https://host/v1/translate.</string>
     <string name="piko_newx_translator_lingva_hint">Self-hosted Lingva instance, e.g. https://lingva.ml.</string>
     <string name="piko_newx_translation_quoted_auto_title">Auto-translate quoted posts</string>
     <string name="piko_newx_translation_quoted_auto_summary">Automatically translates foreign quoted posts inline when auto-translate is enabled.</string>
+    <string name="piko_newx_translation_nested_quoted_auto_title">Auto-translate nested quoted posts</string>
+    <string name="piko_newx_translation_nested_quoted_auto_summary">Automatically translates inner quote-of-a-quote previews inside quoted posts when auto-translate is enabled.</string>
+    <string name="piko_newx_translation_video_auto_title">Auto-translate video captions</string>
+    <string name="piko_newx_translation_video_auto_summary">Automatically translates post captions in the fullscreen immersive video player when auto-translate is enabled.</string>
     <string name="piko_newx_translation_article_toggle_translate">Translate</string>
     <string name="piko_newx_translation_article_toggle_original">Original</string>
     <string name="piko_newx_translation_article_toggle_translating">Translating…</string>

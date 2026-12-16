@@ -1,6 +1,7 @@
 package app.crimera.patches.newx.misc.inlineactions
 
 import app.crimera.patches.newx.utils.unsupportedOnMount
+import app.crimera.bytecode.Block
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.fieldReference
 import app.crimera.bytecode.insertHook
@@ -49,7 +50,6 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -95,7 +95,6 @@ private object DownloadMimeResolverFingerprint : Fingerprint(
 )
 
 private data class ResolvedNewXNativeDownloader(
-    val descriptor: String,
     val mimeResolver: MethodReference,
     val postField: FieldReference,
     val videoDownload: MutableMethod,
@@ -235,7 +234,6 @@ private fun resolveNativeDownloader(): ResolvedNewXNativeDownloader {
         )
 
     return ResolvedNewXNativeDownloader(
-        descriptor = downloader.type,
         mimeResolver = mimeResolver,
         postField = postField,
         videoDownload = videoDownload,
@@ -245,8 +243,11 @@ private fun resolveNativeDownloader(): ResolvedNewXNativeDownloader {
     )
 }
 
+private fun MethodReference.paramDescriptors(): List<String> =
+    parameterTypes.map(CharSequence::toString)
+
 private fun Method.isDownloaderCoroutine(ownerDescriptor: String): Boolean {
-    val parameters = parameterTypes.map(CharSequence::toString)
+    val parameters = paramDescriptors()
     if (returnType != OBJECT_DESCRIPTOR || parameters.lastOrNull() != CONTINUATION_DESCRIPTOR) return false
     return if (AccessFlags.STATIC.isSet(accessFlags)) {
         parameters.size == 3 && parameters[0] == ownerDescriptor
@@ -278,7 +279,7 @@ private fun MutableMethod.nativeDispatchCandidates(): List<Pair<Int, MethodRefer
             return@mapIndexedNotNull null
         }
         val reference = instruction.getReference<MethodReference>() ?: return@mapIndexedNotNull null
-        val parameters = reference.parameterTypes.map(CharSequence::toString)
+        val parameters = reference.paramDescriptors()
         (index to reference).takeIf {
             reference.returnType == "V" &&
                 parameters.size == 8 &&
@@ -300,7 +301,7 @@ private fun MutableMethod.watermarkedDispatchCandidates(): List<MethodReference>
             return@mapNotNull null
         }
         val reference = instruction.getReference<MethodReference>() ?: return@mapNotNull null
-        val parameters = reference.parameterTypes.map(CharSequence::toString)
+        val parameters = reference.paramDescriptors()
         reference.takeIf {
             reference.returnType == "V" &&
                 parameters.size == 4 &&
@@ -435,27 +436,29 @@ private fun resolveVideoTabHooks(
                 nativeDispatchIndex = nativeDispatch.first,
             )
         }
-        add(
-            NativeDownloadHook(
-                method = method,
-                insertionIndex = nativeDispatch.first,
-                post = post,
-                urlRegister = nativeRegisters[1],
-                mimeRegister = nativeRegisters[2],
-                returnsObject = false,
-            ),
-        )
-        add(
-            NativeDownloadHook(
-                method = method,
-                insertionIndex = watermarkedIndex,
-                post = post,
-                urlRegister = watermarkedRegisters[1],
-                mimeRegister = watermarkedRegisters[2],
-                returnsObject = false,
-            ),
-        )
+        for ((hookIndex, registers) in listOf(
+            nativeDispatch.first to nativeRegisters,
+            watermarkedIndex to watermarkedRegisters,
+        )) {
+            add(
+                NativeDownloadHook(
+                    method = method,
+                    insertionIndex = hookIndex,
+                    post = post,
+                    urlRegister = registers[1],
+                    mimeRegister = registers[2],
+                    returnsObject = false,
+                ),
+            )
+        }
     }
+}
+
+private fun Instruction.isViewerPostAccessorCall(): Boolean {
+    if (opcode != Opcode.INVOKE_VIRTUAL && opcode != Opcode.INVOKE_INTERFACE) return false
+    val reference = getReference<MethodReference>() ?: return false
+    return reference.parameterTypes.isEmpty() &&
+        reference.returnType.startsWith(VIEWER_POST_MODEL_PACKAGE)
 }
 
 /**
@@ -473,18 +476,12 @@ private fun resolveVideoTabHooks(
  */
 private fun viewerDownloadFingerprint() =
     Fingerprint(
-        isStatic = false,
         returnType = "V",
-        strings = listOf(VIEWER_DOWNLOAD_FALLBACK),
+        filters = listOf(string(VIEWER_DOWNLOAD_FALLBACK)),
         custom = { method, _ ->
-            method.parameterTypes.size == 1 &&
-                method.implementation?.instructions?.any { instruction ->
-                    val reference = instruction.getReference<MethodReference>() ?: return@any false
-                    (instruction.opcode == Opcode.INVOKE_VIRTUAL ||
-                        instruction.opcode == Opcode.INVOKE_INTERFACE) &&
-                        reference.parameterTypes.isEmpty() &&
-                        reference.returnType.toString().startsWith(VIEWER_POST_MODEL_PACKAGE)
-                } == true
+            !AccessFlags.STATIC.isSet(method.accessFlags) &&
+                method.parameterTypes.size == 1 &&
+                method.implementation?.instructions?.any { it.isViewerPostAccessorCall() } == true
         },
     )
 
@@ -539,14 +536,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
         requireExactlyOne(
             "NewX viewer post accessor call in $method",
             instructions.mapIndexedNotNull { index, instruction ->
-                val reference = instruction.getReference<MethodReference>()
-                    ?: return@mapIndexedNotNull null
-                index.takeIf {
-                    (instruction.opcode == Opcode.INVOKE_VIRTUAL ||
-                        instruction.opcode == Opcode.INVOKE_INTERFACE) &&
-                        reference.parameterTypes.isEmpty() &&
-                        reference.returnType.toString().startsWith(VIEWER_POST_MODEL_PACKAGE)
-                }
+                index.takeIf { instruction.isViewerPostAccessorCall() }
             },
         )
     val postCall = instructions[postCallIndex]
@@ -585,7 +575,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
                 reference.definingClass.takeIf {
                     instruction.opcode == Opcode.INVOKE_DIRECT &&
                         reference.name == "<init>" &&
-                        reference.parameterTypes.map(CharSequence::toString) == listOf(
+                        reference.paramDescriptors() == listOf(
                             OBJECT_DESCRIPTOR,
                             OBJECT_DESCRIPTOR,
                             COROUTINE_CONTINUATION,
@@ -617,7 +607,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
                 ref.definingClass == lambdaClass &&
                     ref.name != "<init>" &&
                     ref.returnType == OBJECT_DESCRIPTOR &&
-                    ref.parameterTypes.map(CharSequence::toString) == listOf(OBJECT_DESCRIPTOR)
+                    ref.paramDescriptors() == listOf(OBJECT_DESCRIPTOR)
             }
             .mapTo(LinkedHashSet()) { it.name }
     val suspendBodies =
@@ -626,7 +616,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
             lambdaDef.methods.forEach { candidate ->
                 if (candidate.name in outlinedHelperNames &&
                     candidate.returnType == OBJECT_DESCRIPTOR &&
-                    candidate.parameterTypes.map(CharSequence::toString) == listOf(OBJECT_DESCRIPTOR)
+                    candidate.paramDescriptors() == listOf(OBJECT_DESCRIPTOR)
                 ) {
                     add(candidate)
                 }
@@ -693,7 +683,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
                 index.takeIf {
                     index > photoCheckIndex && index < standardUrlIndex &&
                         instruction.opcode == Opcode.INVOKE_STATIC &&
-                        reference.parameterTypes.map(CharSequence::toString) == listOf(photoType) &&
+                        reference.paramDescriptors() == listOf(photoType) &&
                         reference.returnType == STRING_DESCRIPTOR
                 }
             },
@@ -709,7 +699,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
     val photoUrlStandard =
         standardUrlInstruction.getReference<MethodReference>()?.takeIf {
             standardUrlInstruction.opcode == Opcode.INVOKE_STATIC &&
-                it.parameterTypes.map(CharSequence::toString) == listOf(photoType) &&
+                it.paramDescriptors() == listOf(photoType) &&
                 it.returnType == STRING_DESCRIPTOR
         } ?: throw PatchException(
             "NewX viewer standard URL call is not at the photo-check branch target in " +
@@ -721,7 +711,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
         val instruction = suspendInstructions[index]
         if (instruction.opcode != Opcode.INVOKE_STATIC) continue
         val reference = instruction.getReference<MethodReference>() ?: continue
-        if (reference.parameterTypes.map(CharSequence::toString) == listOf(STRING_DESCRIPTOR) &&
+        if (reference.paramDescriptors() == listOf(STRING_DESCRIPTOR) &&
             reference.returnType == STRING_DESCRIPTOR
         ) {
             mimeIndex = index
@@ -755,7 +745,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
                 index.takeIf {
                     instruction.opcode == Opcode.INVOKE_INTERFACE &&
                         reference.parameterTypes.isEmpty() &&
-                        reference.returnType.toString().startsWith(IMMUTABLE_COLLECTION_SCOPE)
+                        reference.returnType.startsWith(IMMUTABLE_COLLECTION_SCOPE)
                 }
             },
         )
@@ -763,7 +753,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
         ?: throw PatchException(
             "NewX viewer variant list call has no reference in $suspendImplementation",
         )
-    val variantCollectionType = variantList.returnType.toString()
+    val variantCollectionType = variantList.returnType
     val variantCastType =
         suspendInstructions[variantListIndex - 1].getReference<TypeReference>()?.type
             ?: throw PatchException(
@@ -803,9 +793,9 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
                     ?: return@mapIndexedNotNull null
                 index.takeIf {
                     instruction.opcode == Opcode.INVOKE_STATIC &&
-                        reference.parameterTypes.map(CharSequence::toString) ==
+                        reference.paramDescriptors() ==
                             listOf(variantCollectionType) &&
-                        reference.returnType.toString().startsWith("Lcom/x/models/media/")
+                        reference.returnType.startsWith("Lcom/x/models/media/")
                 }
             },
         )
@@ -813,7 +803,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
         ?: throw PatchException(
             "NewX viewer best variant call has no reference in $suspendImplementation",
         )
-    val variantClass = bestVariant.returnType.toString()
+    val variantClass = bestVariant.returnType
 
     // The variant's URL and MIME are the two String fields the Pair after the best-variant
     // call is built from, URL first. A null variant builds a null Pair instead, which the
@@ -825,7 +815,7 @@ private fun resolveViewerDownloadHook(): ResolvedViewerDownload {
             val reference = instruction.getReference<MethodReference>() ?: continue
             if (reference.definingClass != "Lkotlin/Pair;" ||
                 reference.name != "<init>" ||
-                reference.parameterTypes.map(CharSequence::toString) !=
+                reference.paramDescriptors() !=
                     listOf(OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
             ) {
                 continue
@@ -1072,7 +1062,7 @@ internal fun resolveVideoTabPostTuple(
     val instanceFields = handlerFields.filter { field ->
         !AccessFlags.STATIC.isSet(field.accessFlags)
     }
-    val dispatchParameters = watermarkedDispatch.parameterTypes.map(CharSequence::toString)
+    val dispatchParameters = watermarkedDispatch.paramDescriptors()
     val payloadType = dispatchParameters.getOrNull(2)
         ?: throw PatchException("NewX watermarked dispatch has no payload parameter: $watermarkedDispatch")
     val postMetadataCalls = instructions.mapIndexedNotNull { index, instruction ->
@@ -1094,28 +1084,13 @@ internal fun resolveVideoTabPostTuple(
         field.takeIf { candidate ->
             instanceFields.any { it.toString() == candidate.toString() } &&
                 candidate.type.startsWith("L")
-        }?.let { field to index }
+        }?.let { it to index }
     }
 
     val candidatePaths = buildList {
         for ((containerField, containerReadIndex) in containerReads) {
             val wrapperClass = classFor(containerField.type) ?: continue
-            // The formatter is optional on arbitrary handler fields; only a unique match counts.
-            val wrapperToStrings = requireAtMostOne(
-                "ProgressEvent formatter in ${containerField.type}",
-                wrapperClass.methods.filter { candidate ->
-                    candidate.name == "toString" && candidate.parameterTypes.isEmpty() &&
-                        candidate.returnType == STRING_DESCRIPTOR &&
-                        candidate.implementation?.instructions?.any { instruction ->
-                            instruction.getReference<StringReference>()?.string == "ProgressEvent(event="
-                        } == true &&
-                        candidate.implementation?.instructions?.any { instruction ->
-                            instruction.getReference<StringReference>()?.string == ", post="
-                        } == true
-                },
-            ) ?: continue
-            val wrapperPostField = wrapperToStrings.fieldForToStringLabel(", post=")
-            if (wrapperPostField.type != postDescriptor) continue
+            val wrapperPostField = wrapperClass.findProgressEventPostField(postDescriptor) ?: continue
             for ((metadataCallIndex, metadataCall) in postMetadataCalls) {
                 val metadataPostType = metadataCall.parameterTypes[1].toString()
                 val postAccessors = wrapperClass.methods.filter { candidate ->
@@ -1176,7 +1151,7 @@ private fun resolveExtractedVideoTabPostTuple(
     watermarkedDispatchIndex: Int,
     classFor: (String) -> ClassDef?,
 ): ResolvedVideoTabPostTuple {
-    val paramTypes = method.parameterTypes.map(CharSequence::toString)
+    val paramTypes = method.paramDescriptors()
     val paramRegisters = paramTypes.runningFold(method.p0Register + 1) { reg, type ->
         reg + if (type == "J" || type == "D") 2 else 1
     }
@@ -1216,21 +1191,7 @@ private fun resolveExtractedVideoTabPostTuple(
     val wrapperCandidates = instanceFields.mapNotNull { field ->
         if (!field.type.startsWith("L")) return@mapNotNull null
         val wrapperClass = classFor(field.type) ?: return@mapNotNull null
-        val wrapperToStrings = requireAtMostOne(
-            "ProgressEvent formatter in ${field.type}",
-            wrapperClass.methods.filter { candidate ->
-                candidate.name == "toString" && candidate.parameterTypes.isEmpty() &&
-                    candidate.returnType == STRING_DESCRIPTOR &&
-                    candidate.implementation?.instructions?.any { instruction ->
-                        instruction.getReference<StringReference>()?.string == "ProgressEvent(event="
-                    } == true &&
-                    candidate.implementation?.instructions?.any { instruction ->
-                        instruction.getReference<StringReference>()?.string == ", post="
-                    } == true
-            },
-        ) ?: return@mapNotNull null
-        val wrapperPostField = wrapperToStrings.fieldForToStringLabel(", post=")
-        if (wrapperPostField.type != postDescriptor) return@mapNotNull null
+        val wrapperPostField = wrapperClass.findProgressEventPostField(postDescriptor) ?: return@mapNotNull null
         val accessors = wrapperClass.methods.filter { candidate ->
             isCanonicalPostAccessor(candidate, wrapperPostField, postResultField, canonicalPostType)
         }
@@ -1752,18 +1713,28 @@ private fun List<Instruction>.branchTargetIndices(): Map<Int, Int> {
     return targets
 }
 
+private fun ClassDef.findProgressEventPostField(postDescriptor: String): FieldReference? {
+    // The formatter is optional on arbitrary handler fields; only a unique match counts.
+    val wrapperToStrings = requireAtMostOne(
+        "ProgressEvent formatter in $type",
+        methods.filter { candidate ->
+            candidate.name == "toString" &&
+                candidate.parameterTypes.isEmpty() &&
+                candidate.returnType == STRING_DESCRIPTOR &&
+                candidate.hasString("ProgressEvent(event=") &&
+                candidate.hasString(", post=")
+        },
+    ) ?: return null
+    return wrapperToStrings.fieldForToStringLabel(", post=").takeIf { it.type == postDescriptor }
+}
+
 /**
  * Every register written by this instruction, from the opcode's own write metadata. Wide results
  * also kill the high half, so a `this` alias in `v(n+1)` is never kept past a wide write to `v(n)`.
  */
 private fun Instruction.writtenRegisters(): Set<Int> {
     if (!opcode.setsRegister()) return emptySet()
-    val destination = when (this) {
-        is OneRegisterInstruction -> this.registerA
-        is TwoRegisterInstruction -> this.registerA
-        is ThreeRegisterInstruction -> this.registerA
-        else -> return emptySet()
-    }
+    val destination = destinationRegisterOrNull() ?: return emptySet()
     return if (opcode.setsWideRegister()) setOf(destination, destination + 1) else setOf(destination)
 }
 
@@ -1833,7 +1804,7 @@ private fun NativeDownloadHook.install() {
  * contiguous span the method may not have. Copying the value into a free four-bit register keeps
  * the call encodable as a plain `invoke-static`.
  */
-private fun app.crimera.bytecode.Block.moveToScratchIfHigh(
+private fun Block.moveToScratchIfHigh(
     register: Int,
     type: String = OBJECT_DESCRIPTOR,
 ): Int {

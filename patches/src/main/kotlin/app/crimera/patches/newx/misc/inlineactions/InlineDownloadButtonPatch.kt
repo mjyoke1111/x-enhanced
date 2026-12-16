@@ -13,8 +13,12 @@ import app.crimera.patches.newx.models.ResolvedNewXPostModels
 import app.crimera.patches.newx.models.firstParameterSlot
 import app.crimera.patches.newx.models.fieldForToStringLabel
 import app.crimera.patches.newx.models.isInlineActionEntryRenderer
+import app.crimera.patches.newx.models.ModelFieldAccessor
 import app.crimera.patches.newx.models.ResolvedNewXTimelineModels
 import app.crimera.patches.newx.models.newXTimelineModelResolutionPatch
+import app.crimera.patches.newx.models.patchBridge
+import app.crimera.patches.newx.models.readModelAccessor
+import app.crimera.patches.newx.models.requireBridge
 import app.crimera.patches.newx.models.requirePublicFields
 import app.crimera.patches.newx.models.resolveFieldAccessor
 import app.crimera.patches.newx.models.resolvedNewXTimelineModels
@@ -48,7 +52,6 @@ import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.scopedMatchAll
 import app.crimera.patches.common.scopedMatchAllOrNull
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.fieldAccess
@@ -86,7 +89,6 @@ import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 
 private const val MODIFIER = "Landroidx/compose/ui/Modifier;"
-private const val COMPOSER = "Landroidx/compose/runtime/Composer;"
 private const val EXTENSION = "Lapp/morphe/extension/newx/misc/InlineDownloadButton;"
 private const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 private const val PRESENTER_POST_HELPER = "getPresenterPost"
@@ -1048,35 +1050,26 @@ private fun patchPostModelBridges(
     presenterClass.requirePublicFields(listOf(presenterPostField))
 
     val extensionClass = mutableClassDefBy(EXTENSION)
-    extensionClass.portHelperBody(
-        PRESENTER_POST_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
-        barModels.inlineActionBarDescriptor,
-        presenterPostField,
-    )
+    listOf(
+        Triple(PRESENTER_POST_HELPER, barModels.inlineActionBarDescriptor, presenterPostField),
+        Triple(CANONICAL_POST_HELPER, postModels.contextualPostDescriptor, contextualCanonicalPostField),
+        Triple(POST_MEDIA_HELPER, postModels.canonicalPostDescriptor, canonicalPostMediaField),
+        Triple(POST_LEGACY_CARD_HELPER, postModels.canonicalPostDescriptor, canonicalPostLegacyCardField),
+        Triple(REPOSTED_POST_HELPER, postModels.contextualPostDescriptor, contextualRepostedPostField),
+        Triple(
+            REPOSTED_CANONICAL_POST_HELPER,
+            postModels.contextualRepostedPostField.type,
+            repostedCanonicalPostField,
+        ),
+    ).forEach { (helperName, ownerType, field) ->
+        extensionClass.portHelperBody(helperName, ownerType, field)
+    }
     patchContextualPostHelper(extensionClass, postModels, timelineModels)
     patchQuotedPostHelper(extensionClass, postModels)
-    extensionClass.portHelperBody(
-        CANONICAL_POST_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
-        postModels.contextualPostDescriptor,
-        contextualCanonicalPostField,
-    )
-    extensionClass.portHelperBody(
-        POST_MEDIA_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
-        postModels.canonicalPostDescriptor,
-        canonicalPostMediaField,
-    )
-    extensionClass.portHelperBody(
-        POST_LEGACY_CARD_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
-        postModels.canonicalPostDescriptor,
-        canonicalPostLegacyCardField,
-    )
-    val compositionMediaStub = extensionClass.requireBooleanHelper(
+    val compositionMediaStub = extensionClass.requireBridge(
         COMPOSITION_MEDIA_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
+        OBJECT_DESCRIPTOR,
+        "Z",
     )
     val compositionMediaPredicate = patchCompositionMediaPredicate(
         compositionMediaStub,
@@ -1086,18 +1079,6 @@ private fun patchPostModelBridges(
         extensionClass.methods.remove(compositionMediaStub)
         extensionClass.methods.add(compositionMediaPredicate)
     }
-    extensionClass.portHelperBody(
-        REPOSTED_POST_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
-        postModels.contextualPostDescriptor,
-        contextualRepostedPostField,
-    )
-    extensionClass.portHelperBody(
-        REPOSTED_CANONICAL_POST_HELPER,
-        listOf(OBJECT_DESCRIPTOR),
-        postModels.contextualRepostedPostField.type,
-        repostedCanonicalPostField,
-    )
 
     val entryClass = mutableClassDefBy(entryModels.inlineActionEntryDescriptor)
     val actionConstructor = requireExactlyOne(
@@ -1113,7 +1094,7 @@ private fun patchPostModelBridges(
             field.toString() == downloadModels.twitterShareActionField.toString()
         },
     )
-    val createActionPlaceholder = extensionClass.requireHelper(CREATE_ACTION_HELPER, emptyList())
+    val createActionPlaceholder = extensionClass.requireBridge(CREATE_ACTION_HELPER, "", OBJECT_DESCRIPTOR)
     val registerCount = createActionPlaceholder.implementation?.registerCount ?: 0
     val createActionHelper =
         if (registerCount >= 4) {
@@ -1124,7 +1105,7 @@ private fun patchPostModelBridges(
                 extensionClass.methods.add(expanded)
             }
         }
-    createActionHelper.insertHook(0, relocateBranchTargets = false) {
+    createActionHelper.patchBridge {
         newInstance(0, entryModels.inlineActionEntryDescriptor)
         sget(1, carrierField)
         constInt(2, 0)
@@ -1146,34 +1127,15 @@ private fun patchContextualPostHelper(
     val resultAccessor =
         mutableClassDefBy(timelineModels.postDescriptor)
             .resolveFieldAccessor(timelineModels.postResultField, "timeline post result")
-    val stub = extensionClass.requireHelper(CONTEXTUAL_POST_HELPER, listOf(OBJECT_DESCRIPTOR))
-    val helper =
-        stub.cloneMutable(additionalRegisters = stub.numberOfParameterRegisters + 1).also { expanded ->
-            extensionClass.methods.remove(stub)
-            extensionClass.methods.add(expanded)
-        }
-    val post = helper.p0Register
-    if (post < 2) {
-        throw PatchException("NewX contextual-post helper has no spare registers: $helper")
-    }
-    helper.insertHook(0, relocateBranchTargets = false) {
-        val workRegister = 0
-        val typeCheckRegister = 1
-        checkCast(post, timelineModels.postDescriptor)
-        val getter = resultAccessor.getter
-        if (getter == null) {
-            iget(post, post, resultAccessor.field)
-        } else {
-            invokeVirtual(getter, post)
-            moveResult(post, resultAccessor.field.type)
-        }
-        instanceOf(typeCheckRegister, post, postModels.contextualPostDescriptor)
-        ifEqz(typeCheckRegister, Target.Local(NO_CONTEXTUAL_POST_LABEL))
-        returnObject(post)
-        label(NO_CONTEXTUAL_POST_LABEL)
-        constInt(workRegister, 0)
-        returnObject(workRegister)
-    }
+    extensionClass.patchContextualNarrowHelper(
+        helperName = CONTEXTUAL_POST_HELPER,
+        helperLabel = "contextual-post helper",
+        ownerDescriptor = timelineModels.postDescriptor,
+        accessor = resultAccessor,
+        contextualPostDescriptor = postModels.contextualPostDescriptor,
+        nullCheckInput = false,
+        nullLabel = NO_CONTEXTUAL_POST_LABEL,
+    )
 }
 
 /**
@@ -1193,32 +1155,48 @@ private fun patchQuotedPostHelper(
     )
     val quotedPostField = toStringMethod.fieldForToStringLabel(", quotedPost=")
     val quotedAccessor = contextualClass.resolveFieldAccessor(quotedPostField, "contextual quoted post")
-    val stub = extensionClass.requireHelper(QUOTED_POST_HELPER, listOf(OBJECT_DESCRIPTOR))
+    extensionClass.patchContextualNarrowHelper(
+        helperName = QUOTED_POST_HELPER,
+        helperLabel = "quoted-post helper",
+        ownerDescriptor = postModels.contextualPostDescriptor,
+        accessor = quotedAccessor,
+        contextualPostDescriptor = postModels.contextualPostDescriptor,
+        nullCheckInput = true,
+        nullLabel = NO_QUOTED_POST_LABEL,
+    )
+}
+
+private fun MutableClass.patchContextualNarrowHelper(
+    helperName: String,
+    helperLabel: String,
+    ownerDescriptor: String,
+    accessor: ModelFieldAccessor,
+    contextualPostDescriptor: String,
+    nullCheckInput: Boolean,
+    nullLabel: String,
+) {
+    val stub = requireBridge(helperName, OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
     val helper =
         stub.cloneMutable(additionalRegisters = stub.numberOfParameterRegisters + 1).also { expanded ->
-            extensionClass.methods.remove(stub)
-            extensionClass.methods.add(expanded)
+            methods.remove(stub)
+            methods.add(expanded)
         }
     val post = helper.p0Register
     if (post < 2) {
-        throw PatchException("NewX quoted-post helper has no spare registers: $helper")
+        throw PatchException("NewX $helperLabel has no spare registers: $helper")
     }
-    helper.insertHook(0, relocateBranchTargets = false) {
+    helper.patchBridge {
         val workRegister = 0
         val typeCheckRegister = 1
-        ifEqz(post, Target.Local(NO_QUOTED_POST_LABEL))
-        checkCast(post, postModels.contextualPostDescriptor)
-        val getter = quotedAccessor.getter
-        if (getter == null) {
-            iget(post, post, quotedAccessor.field)
-        } else {
-            invokeVirtual(getter, post)
-            moveResult(post, quotedAccessor.field.type)
+        if (nullCheckInput) {
+            ifEqz(post, Target.Local(nullLabel))
         }
-        instanceOf(typeCheckRegister, post, postModels.contextualPostDescriptor)
-        ifEqz(typeCheckRegister, Target.Local(NO_QUOTED_POST_LABEL))
+        checkCast(post, ownerDescriptor)
+        readModelAccessor(accessor, post)
+        instanceOf(typeCheckRegister, post, contextualPostDescriptor)
+        ifEqz(typeCheckRegister, Target.Local(nullLabel))
         returnObject(post)
-        label(NO_QUOTED_POST_LABEL)
+        label(nullLabel)
         constInt(workRegister, 0)
         returnObject(workRegister)
     }
@@ -1230,45 +1208,17 @@ private fun patchQuotedPostHelper(
  */
 private fun MutableClass.portHelperBody(
     name: String,
-    parameters: List<String>,
     type: String,
     field: FieldReference,
 ) {
-    val helper = requireHelper(name, parameters)
-    helper.insertHook(0, relocateBranchTargets = false) {
+    val helper = requireBridge(name, OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR)
+    helper.patchBridge {
         val value = helper.p0Register
         checkCast(value, type)
         iget(value, value, field)
         returnObject(value)
     }
 }
-
-private fun MutableClass.requireHelper(
-    name: String,
-    parameters: List<String>,
-): MutableMethod =
-    requireExactlyOne(
-        "NewX inline helper $name",
-        methods.filter { method ->
-            method.name == name &&
-                method.parameterTypes.map { it.toString() } == parameters &&
-                method.returnType == "Ljava/lang/Object;"
-        },
-    )
-
-private fun MutableClass.requireBooleanHelper(
-    name: String,
-    parameters: List<String>,
-): MutableMethod =
-    requireExactlyOne(
-        "NewX inline helper $name",
-        methods.filter { method ->
-            method.name == name &&
-                method.parameterTypes.map { it.toString() } == parameters &&
-                method.returnType == "Z" &&
-                AccessFlags.STATIC.isSet(method.accessFlags)
-        },
-    )
 
 private fun resolveIconField(resourceName: String): FieldReference {
     val iconResourceId = resourceId(ResourceType.DRAWABLE, resourceName)

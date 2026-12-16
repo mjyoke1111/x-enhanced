@@ -276,8 +276,7 @@ public final class DownloadFileName {
     private static String assembleWithByteCap(String stem, String tail) {
         int tailBytes = tail.getBytes(StandardCharsets.UTF_8).length;
         int maxStemBytes = Math.max(1, MAX_FILENAME_UTF8_BYTES - tailBytes);
-        String cappedStem = truncateUtf8(stem, maxStemBytes);
-        cappedStem = cappedStem.replaceAll("[._-]+$", "");
+        String cappedStem = stripTrailingSeparators(truncateUtf8(stem, maxStemBytes));
         if (cappedStem.isEmpty()) {
             cappedStem = "file";
         }
@@ -495,18 +494,81 @@ public final class DownloadFileName {
     public static String sanitizeSegment(@Nullable String value, @Nullable String fallback) {
         if (value == null) return fallback;
 
-        String sanitized = value.trim().replaceFirst("^@", "")
-                .replaceAll("[^\\p{L}\\p{N}._-]+", "_")
-                .replaceAll("\\.{2,}", "_")
-                .replaceAll("_+", "_")
-                .replaceAll("^[._-]+|[._-]+$", "");
-        return sanitized.isEmpty() ? fallback : sanitized;
+        String trimmed = value.trim();
+        int len = trimmed.length();
+        int i = (!trimmed.isEmpty() && trimmed.charAt(0) == '@') ? 1 : 0;
+        StringBuilder sb = new StringBuilder(len);
+        while (i < len) {
+            int cp = trimmed.codePointAt(i);
+            int cc = Character.charCount(cp);
+            if (cp == '.') {
+                int dotEnd = i + cc;
+                while (dotEnd < len && trimmed.charAt(dotEnd) == '.') {
+                    dotEnd++;
+                }
+                if (dotEnd - i >= 2) {
+                    appendUnderscore(sb);
+                } else {
+                    sb.append('.');
+                }
+                i = dotEnd;
+            } else if (cp == '_') {
+                appendUnderscore(sb);
+                i += cc;
+            } else if (cp == '-' || isUnicodeLetterOrNumber(cp)) {
+                sb.appendCodePoint(cp);
+                i += cc;
+            } else {
+                appendUnderscore(sb);
+                i += cc;
+            }
+        }
+        int outStart = 0;
+        int outEnd = sb.length();
+        while (outStart < outEnd && isSegmentSeparator(sb.charAt(outStart))) outStart++;
+        while (outEnd > outStart && isSegmentSeparator(sb.charAt(outEnd - 1))) outEnd--;
+        return outStart >= outEnd ? fallback : sb.substring(outStart, outEnd);
     }
 
     private static String sanitizeExtension(@Nullable String value, String fallback) {
         if (value == null) return fallback;
-        String sanitized = value.trim().replaceAll("[^A-Za-z0-9]+", "");
-        return sanitized.isEmpty() ? fallback : sanitized.toLowerCase(java.util.Locale.ROOT);
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                sb.append((char) (c + ('a' - 'A')));
+            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                sb.append(c);
+            }
+        }
+        return sb.length() == 0 ? fallback : sb.toString();
+    }
+
+    private static String stripTrailingSeparators(String value) {
+        int end = value.length();
+        while (end > 0 && isSegmentSeparator(value.charAt(end - 1))) {
+            end--;
+        }
+        return end == value.length() ? value : value.substring(0, end);
+    }
+
+    private static boolean isSegmentSeparator(char c) {
+        return c == '.' || c == '_' || c == '-';
+    }
+
+    private static void appendUnderscore(StringBuilder sb) {
+        int len = sb.length();
+        if (len == 0 || sb.charAt(len - 1) != '_') {
+            sb.append('_');
+        }
+    }
+
+    private static boolean isUnicodeLetterOrNumber(int codePoint) {
+        if (Character.isLetter(codePoint)) return true;
+        int type = Character.getType(codePoint);
+        return type == Character.DECIMAL_DIGIT_NUMBER
+                || type == Character.LETTER_NUMBER
+                || type == Character.OTHER_NUMBER;
     }
 
     private static String stringRef(String name) {

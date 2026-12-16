@@ -7,7 +7,7 @@ import app.crimera.bytecode.methodReference
 import app.crimera.patches.common.parameterDescriptors
 import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.requireExactlyOne
-import app.crimera.patches.common.scopedMatchAll
+import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.misc.inlineactions.provesValueFromInstruction
 import app.crimera.patches.newx.models.fieldForToStringLabel
@@ -33,6 +33,7 @@ import app.morphe.patcher.util.registersUsed
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.toInstruction
+import app.morphe.util.matchAllInClasses
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.MethodImplementationBuilder
@@ -40,6 +41,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -164,18 +166,64 @@ val customizeNewXExploreAndNotificationTabsPatch =
         )
 
         execute {
+            val urpClasses = ArrayList<ClassDef>()
+            val notifClasses = ArrayList<ClassDef>()
+            val searchModelClasses = ArrayList<ClassDef>()
+            val searchResultClasses = ArrayList<ClassDef>()
+            val notifTabArrayCreators = ArrayList<Pair<ClassDef, Method>>()
+
+            classDefForEach { classDef ->
+                val type = classDef.type
+                if (type.startsWith(URP_REPO_SCOPE)) {
+                    urpClasses.add(classDef)
+                } else if (type.startsWith(NOTIFICATIONS_TAB_SCOPE)) {
+                    notifClasses.add(classDef)
+                } else if (type.startsWith(SEARCH_MODELS_SCOPE)) {
+                    searchModelClasses.add(classDef)
+                } else if (type.startsWith(SEARCH_RESULT_SCOPE)) {
+                    searchResultClasses.add(classDef)
+                }
+
+                if (type.startsWith("Ljava/") ||
+                    type.startsWith("Ljavax/") ||
+                    type.startsWith("Landroid/") ||
+                    type.startsWith("Landroidx/") ||
+                    type.startsWith("Ldalvik/") ||
+                    type.startsWith("Lapp/morphe/")
+                ) {
+                    return@classDefForEach
+                }
+
+                for (method in classDef.methods) {
+                    val insns = method.implementation?.instructions ?: continue
+                    for (insn in insns) {
+                        val op = insn.opcode
+                        if (op == Opcode.FILLED_NEW_ARRAY || op == Opcode.FILLED_NEW_ARRAY_RANGE) {
+                            val arrType = ((insn as? ReferenceInstruction)?.reference as? TypeReference)?.type
+                            if (arrType != null && arrType.startsWith("[$NOTIFICATIONS_TAB_SCOPE")) {
+                                notifTabArrayCreators.add(classDef to method)
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
             val filterClass = mutableClassDefBy(EXPLORE_TAB_FILTER_DESCRIPTOR)
-            patchExploreTabs(filterClass)
-            patchNotificationTabs(filterClass)
-            patchSearchTabs(filterClass)
+            patchExploreTabs(filterClass, urpClasses)
+            patchNotificationTabs(filterClass, notifClasses, notifTabArrayCreators)
+            patchSearchTabs(filterClass, searchModelClasses, searchResultClasses)
         }
     }
 
-private fun patchExploreTabs(filterClass: MutableClass) {
+private fun patchExploreTabs(
+    filterClass: MutableClass,
+    urpClasses: List<ClassDef>,
+) {
     val urpTimelineMatch =
         requireExactlyOne(
             "NewX UrpTimeline toString()",
-            UrpTimelineToStringFingerprint.scopedMatchAll(),
+            UrpTimelineToStringFingerprint.matchAllInClasses(urpClasses),
         )
     val urpTimelineDescriptor = urpTimelineMatch.originalClassDef.type
     val titleField = resolveUrpTimelineTitleField(urpTimelineMatch.originalMethod, urpTimelineDescriptor)
@@ -212,7 +260,7 @@ private fun patchExploreTabs(filterClass: MutableClass) {
                     }
                     constructsUrpTimeline && addsToArrayList
                 },
-            ).scopedMatchAll(),
+            ).matchAllInClasses(urpClasses),
         )
     val parserMethod = urpParserMatch.method
     val returnIndices =
@@ -319,11 +367,15 @@ private fun resolveUrpTimelineTitleField(
     return toStringMethod.fieldForToStringLabel("UrpTimeline(title=")
 }
 
-private fun patchNotificationTabs(filterClass: MutableClass) {
+private fun patchNotificationTabs(
+    filterClass: MutableClass,
+    notifClasses: List<ClassDef>,
+    notifTabArrayCreators: List<Pair<ClassDef, Method>>,
+) {
     val tabModelMatch =
         requireExactlyOne(
             "NewX Notification Tab model toString()",
-            NotificationTabToStringFingerprint.scopedMatchAll(),
+            NotificationTabToStringFingerprint.matchAllInClasses(notifClasses),
         )
     val tabModelDescriptor = tabModelMatch.originalClassDef.type
     val tabTypeField =
@@ -334,22 +386,29 @@ private fun patchNotificationTabs(filterClass: MutableClass) {
     patchStringFieldBridge(filterClass, "notificationTabIdOf", tabTypeField, invokeToString = true)
 
     val tabArrayDescriptor = "[$tabModelDescriptor"
-    val creatorMatches =
-        Fingerprint(
-            custom = { method, _ ->
-                val insns = method.implementation?.instructions ?: return@Fingerprint false
-                insns.any { insn ->
-                    insn.opcode in ARRAY_CREATOR_OPCODES &&
-                        insn.getReference<TypeReference>()?.type == tabArrayDescriptor
-                }
-            },
-        ).scopedMatchAll()
-    if (creatorMatches.isEmpty()) {
+    val creatorMethods =
+        notifTabArrayCreators.filter { (_, method) ->
+            val insns = method.implementation?.instructions ?: return@filter false
+            insns.any { insn ->
+                (insn.opcode == Opcode.FILLED_NEW_ARRAY || insn.opcode == Opcode.FILLED_NEW_ARRAY_RANGE) &&
+                    insn.getReference<TypeReference>()?.type == tabArrayDescriptor
+            }
+        }
+    if (creatorMethods.isEmpty()) {
         throw PatchException("Expected at least one NewX Notification tab array creator for $tabArrayDescriptor")
     }
 
-    creatorMatches.forEach { creatorMatch ->
-        val method = creatorMatch.method
+    val mutableClassesByType = HashMap<String, MutableClass>()
+    creatorMethods.forEach { (classDef, origMethod) ->
+        val mutableClass = mutableClassesByType.getOrPut(classDef.type) { mutableClassDefBy(classDef) }
+        val method = requireExactlyOne(
+            "NewX Notification tab array creator ${classDef.type}->${origMethod.name}",
+            mutableClass.methods.filter {
+                it.name == origMethod.name &&
+                    it.returnType == origMethod.returnType &&
+                    it.parameterTypes == origMethod.parameterTypes
+            },
+        )
         val arrayMoveSites =
             buildList {
                 for (index in method.instructions.indices) {
@@ -444,17 +503,11 @@ private fun patchStringFieldBridge(
     owner.methods.add(bridge)
 }
 
-private fun patchSearchTabs(filterClass: MutableClass) {
-    val searchModelClasses = mutableListOf<ClassDef>()
-    val searchResultClasses = mutableListOf<ClassDef>()
-    classDefForEach { classDef ->
-        if (classDef.type.startsWith(SEARCH_MODELS_SCOPE)) {
-            searchModelClasses += classDef
-        } else if (classDef.type.startsWith(SEARCH_RESULT_SCOPE)) {
-            searchResultClasses += classDef
-        }
-    }
-
+private fun patchSearchTabs(
+    filterClass: MutableClass,
+    searchModelClasses: List<ClassDef>,
+    searchResultClasses: List<ClassDef>,
+) {
     val searchTabEnumDescriptor = resolveSearchTabEnumDescriptor(searchModelClasses)
     val searchTabModel = resolveSearchTabModel(searchResultClasses, searchTabEnumDescriptor)
 
@@ -479,7 +532,7 @@ private fun patchSearchTabs(filterClass: MutableClass) {
                             insn.getReference<TypeReference>()?.type == tabArrayDescriptor
                     }
                 },
-            ).scopedMatchAll(),
+            ).matchAllInClasses(searchResultClasses),
         )
     val constructorMethod = constructorMatch.method
     val arraySite = resolveSearchTabArraySite(constructorMethod, tabArrayDescriptor)
