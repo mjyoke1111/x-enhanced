@@ -46,7 +46,7 @@ We aim to acknowledge reports within **72 hours**, validate impact promptly, and
 Every release on `main` ships GitHub **SLSA Build Provenance** attestations (`actions/attest-build-provenance`). Verify any downloaded bundle locally:
 
 ```bash
-gh attestation verify patches-4.1.0.mpp --repo mjyoke1111/x-enhanced
+gh attestation verify patches-4.2.0.mpp --repo mjyoke1111/x-enhanced
 ```
 
 ---

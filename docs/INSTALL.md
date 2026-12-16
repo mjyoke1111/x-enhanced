@@ -26,7 +26,7 @@ Download the latest `patches-*.mpp` bundle from [Releases](https://github.com/mj
 
 ```bash
 java -jar cli.jar patch \
-  --patches patches-4.0.0.mpp \
+  --patches patches-4.2.0.mpp \
   X-12.51.0-prod.01.apkm
 ```
 
