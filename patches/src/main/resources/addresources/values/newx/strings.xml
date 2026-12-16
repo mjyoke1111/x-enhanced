@@ -545,6 +545,8 @@
     <string name="piko_newx_translation_inline_summary">X\'s inline translate button uses your selected translator instead of Grok. FxTwitter falls back to Google here.</string>
     <string name="piko_newx_translation_translator_title">Translator</string>
     <string name="piko_newx_translation_translator_summary">Choose a free or custom translator and the target language</string>
+    <string name="piko_newx_translation_auto_all_title">Auto-translate everywhere</string>
+    <string name="piko_newx_translation_auto_all_summary">Master switch: automatically translates posts, replies, quoted posts, fullscreen photo &amp; video captions, articles (native &amp; WebView), Direct Messages, Community Notes, profile bios, and notifications using your selected translator.</string>
     <string name="piko_newx_translation_auto_title">Auto-translate posts and replies</string>
     <string name="piko_newx_translation_auto_summary">Automatically translates every post, reply and poll choice that is not already in your target language, using the selected translator — in timelines, reply threads and post details.</string>
     <string name="piko_newx_translation_pretranslate_hold_title">Pre-translate before showing</string>
@@ -1135,8 +1137,8 @@
     <string name="piko_newx_translation_quoted_auto_summary">Automatically translates foreign quoted posts inline when auto-translate is enabled.</string>
     <string name="piko_newx_translation_nested_quoted_auto_title">Auto-translate nested quoted posts</string>
     <string name="piko_newx_translation_nested_quoted_auto_summary">Automatically translates inner quote-of-a-quote previews inside quoted posts when auto-translate is enabled.</string>
-    <string name="piko_newx_translation_video_auto_title">Auto-translate video captions</string>
-    <string name="piko_newx_translation_video_auto_summary">Automatically translates post captions in the fullscreen immersive video player when auto-translate is enabled.</string>
+    <string name="piko_newx_translation_video_auto_title">Auto-translate photo &amp; video captions</string>
+    <string name="piko_newx_translation_video_auto_summary">Automatically translates post captions in the fullscreen photo gallery and immersive video player when auto-translate is enabled.</string>
     <string name="piko_newx_translation_article_toggle_translate">Translate</string>
     <string name="piko_newx_translation_article_toggle_original">Original</string>
     <string name="piko_newx_translation_article_toggle_translating">Translating…</string>

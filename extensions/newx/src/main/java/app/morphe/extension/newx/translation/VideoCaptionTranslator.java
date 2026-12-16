@@ -110,24 +110,55 @@ public final class VideoCaptionTranslator {
     }
 
     /**
-     * Active when main auto-translation is enabled and the user has not turned off video-caption
-     * auto-translation separately.
+     * Active when the master toggle or main auto-translation is enabled and the user has not
+     * turned off photo/video caption auto-translation separately.
      */
     public static boolean isEnabled() {
-        return PostTranslator.autoTranslateEnabled()
-                && SettingsRegistry.getBooleanOrDefault(VIDEO_AUTO_SETTING, true);
+        return PostTranslator.autoTranslateAllEnabled()
+                || (PostTranslator.autoTranslateEnabled()
+                && SettingsRegistry.getBooleanOrDefault(VIDEO_AUTO_SETTING, true));
     }
 
     /**
-     * Hooked immediately before X's flat-entity text composable calls inside {@code com.x.video.tab}.
-     * Returns {@code null} when the original text/range/entities should remain untouched, or a
-     * {@link VideoCaptionResult} carrying synchronized {@code (text, displayTextRange, entities)}.
+     * Hooked immediately before X's flat-entity text composable calls inside {@code com.x.video.tab}
+     * and {@code com.x.media}. Returns {@code null} when the original text/range/entities should
+     * remain untouched, or a {@link VideoCaptionResult} carrying synchronized
+     * {@code (text, displayTextRange, entities)}.
      */
     @Nullable
     public static Object translateVideoCaption(
             @Nullable String text,
             @Nullable Object displayTextRange,
             @Nullable List<?> flatEntities
+    ) {
+        return translateFlatCaption(text, displayTextRange, flatEntities, isEnabled());
+    }
+
+    /**
+     * Hooked immediately before X's flat-entity text composable calls on bio surfaces
+     * ({@code com.x.profile.miniprofile}, {@code com.x.profile}, {@code com.x.article.content})
+     * when {@link PostTranslator#bioAutoTranslateEnabled()} or the master toggle is enabled.
+     */
+    @Nullable
+    public static Object translateBioCaption(
+            @Nullable String text,
+            @Nullable Object displayTextRange,
+            @Nullable List<?> flatEntities
+    ) {
+        return translateFlatCaption(
+                text,
+                displayTextRange,
+                flatEntities,
+                PostTranslator.bioAutoTranslateEnabled()
+        );
+    }
+
+    @Nullable
+    private static Object translateFlatCaption(
+            @Nullable String text,
+            @Nullable Object displayTextRange,
+            @Nullable List<?> flatEntities,
+            boolean enabled
     ) {
         if (text == null) return null;
         try {
@@ -137,7 +168,7 @@ public final class VideoCaptionTranslator {
             Object origRange = wasTranslated ? unwrapped.displayTextRange : displayTextRange;
             List<?> origEntities = wasTranslated ? unwrapped.entities : flatEntities;
 
-            if (!isEnabled()) {
+            if (!enabled) {
                 Object existingEpoch = videoEpochState;
                 if (existingEpoch != null) {
                     try {

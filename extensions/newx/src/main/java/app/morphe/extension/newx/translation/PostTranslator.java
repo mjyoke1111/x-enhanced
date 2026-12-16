@@ -70,6 +70,7 @@ public final class PostTranslator {
     public static final String MENU_SETTING = "newx.translation.menu_option";
     public static final String FORCE_BUTTON_SETTING = "newx.translation.force_button";
     public static final String INLINE_SETTING = "newx.translation.inline";
+    public static final String AUTO_ALL_SETTING = "newx.translation.auto_all";
     public static final String AUTO_SETTING = "newx.translation.auto";
     public static final String PRETRANSLATE_HOLD_SETTING = "newx.translation.pretranslate_hold";
     public static final String FALLBACK_GOOGLE_SETTING = "newx.translation.fallback_google";
@@ -661,10 +662,16 @@ public final class PostTranslator {
         if (presenter != null) NOTIFICATION_PRESENTERS.add(presenter);
     }
 
+    /** Master toggle: enables auto-translation across every supported surface in the app. */
+    public static boolean autoTranslateAllEnabled() {
+        ensureDiskCacheInitialized();
+        return SettingsRegistry.getBooleanOrDefault(AUTO_ALL_SETTING, false);
+    }
+
     /** True when the user asked for every non-target-language post to be translated automatically. */
     public static boolean autoTranslateEnabled() {
         ensureDiskCacheInitialized();
-        return SettingsRegistry.getBooleanOrDefault(AUTO_SETTING, false);
+        return autoTranslateAllEnabled() || SettingsRegistry.getBooleanOrDefault(AUTO_SETTING, false);
     }
 
     /** True when background timeline loads should briefly wait for the top posts to pre-translate. */
@@ -681,15 +688,18 @@ public final class PostTranslator {
     }
 
     public static boolean communityNotesAutoTranslateEnabled() {
-        return SettingsRegistry.getBooleanOrDefault(COMMUNITY_NOTES_AUTO_SETTING, false);
+        return autoTranslateAllEnabled()
+                || SettingsRegistry.getBooleanOrDefault(COMMUNITY_NOTES_AUTO_SETTING, false);
     }
 
     public static boolean bioAutoTranslateEnabled() {
-        return SettingsRegistry.getBooleanOrDefault(BIO_AUTO_SETTING, false);
+        return autoTranslateAllEnabled()
+                || SettingsRegistry.getBooleanOrDefault(BIO_AUTO_SETTING, false);
     }
 
     public static boolean notificationsAutoTranslateEnabled() {
-        return SettingsRegistry.getBooleanOrDefault(NOTIFICATIONS_AUTO_SETTING, false);
+        return autoTranslateAllEnabled()
+                || SettingsRegistry.getBooleanOrDefault(NOTIFICATIONS_AUTO_SETTING, false);
     }
 
     /**

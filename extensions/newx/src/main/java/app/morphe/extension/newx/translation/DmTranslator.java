@@ -113,7 +113,8 @@ public final class DmTranslator {
     }
 
     public static boolean dmAutoTranslateEnabled() {
-        return SettingsRegistry.getBooleanOrDefault(DM_AUTO_SETTING, false);
+        return PostTranslator.autoTranslateAllEnabled()
+                || SettingsRegistry.getBooleanOrDefault(DM_AUTO_SETTING, false);
     }
 
     /**

@@ -165,7 +165,8 @@ public final class ArticleTranslator {
     }
 
     public static boolean articleAutoTranslateEnabled() {
-        return SettingsRegistry.getBooleanOrDefault(ARTICLE_AUTO_SETTING, false);
+        return PostTranslator.autoTranslateAllEnabled()
+                || SettingsRegistry.getBooleanOrDefault(ARTICLE_AUTO_SETTING, false);
     }
 
     static boolean shouldAutoTranslatePreviewCards() {

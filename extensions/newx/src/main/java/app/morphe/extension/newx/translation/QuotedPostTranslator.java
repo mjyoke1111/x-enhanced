@@ -123,8 +123,9 @@ public final class QuotedPostTranslator {
      * auto-translation separately.
      */
     public static boolean isEnabled() {
-        return PostTranslator.autoTranslateEnabled()
-                && SettingsRegistry.getBooleanOrDefault(QUOTED_AUTO_SETTING, true);
+        return PostTranslator.autoTranslateAllEnabled()
+                || (PostTranslator.autoTranslateEnabled()
+                && SettingsRegistry.getBooleanOrDefault(QUOTED_AUTO_SETTING, true));
     }
 
     /**
@@ -132,8 +133,9 @@ public final class QuotedPostTranslator {
      * quoted-post auto-translation separately.
      */
     public static boolean isNestedEnabled() {
-        return PostTranslator.autoTranslateEnabled()
-                && SettingsRegistry.getBooleanOrDefault(NESTED_QUOTED_AUTO_SETTING, true);
+        return PostTranslator.autoTranslateAllEnabled()
+                || (PostTranslator.autoTranslateEnabled()
+                && SettingsRegistry.getBooleanOrDefault(NESTED_QUOTED_AUTO_SETTING, true));
     }
 
     /**

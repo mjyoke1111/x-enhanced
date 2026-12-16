@@ -10,6 +10,7 @@ import app.crimera.patches.newx.models.patchBridge
 import app.crimera.patches.newx.models.requireBridge
 import app.crimera.patches.newx.utils.expandRegistersOnOwner
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.Match
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.PatchException
@@ -25,6 +26,10 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 private const val COMMON_TEXT_PACKAGE = "Lcom/x/ui/common/text/"
 private const val VIDEO_TAB_PACKAGE = "Lcom/x/video/tab/"
+private const val MEDIA_GALLERY_PACKAGE = "Lcom/x/media/"
+private const val MINIPROFILE_PACKAGE = "Lcom/x/profile/miniprofile/"
+private const val PROFILE_PACKAGE = "Lcom/x/profile/"
+private const val ARTICLE_CONTENT_PACKAGE = "Lcom/x/article/content/"
 private const val VIDEO_TRANSLATOR_DESCRIPTOR =
     "Lapp/morphe/extension/newx/translation/VideoCaptionTranslator;"
 private const val POST_ENTITY_SPANNER_DESCRIPTOR =
@@ -37,9 +42,11 @@ private const val VIDEO_MODIFIER_DESCRIPTOR = "Landroidx/compose/ui/Modifier;"
 private const val VIDEO_COMPOSER_DESCRIPTOR = "Landroidx/compose/runtime/Composer;"
 
 /**
- * Hooks X's fullscreen immersive video player (`com.x.video.tab`) right before its flat-entity
- * text composable calls (`com.x.ui.common.text`) so post captions translate inline with re-spanned
- * clickable entities and synchronized `DisplayTextRange` when non-null.
+ * Hooks X's fullscreen immersive video player ({@code com.x.video.tab}), fullscreen photo/media
+ * gallery viewer ({@code com.x.media}), and Compose bio cards ({@code com.x.profile.miniprofile},
+ * {@code com.x.profile}, {@code com.x.article.content}) right before their flat-entity text
+ * composable calls ({@code com.x.ui.common.text}) so captions and bios translate inline with
+ * re-spanned clickable entities and synchronized {@code DisplayTextRange}.
  */
 internal fun patchVideoCaptionAutoTranslation() {
     val (rangeDescriptor, entityListDescriptor) = resolveQuoteDisplayAndEntityModels()
@@ -69,6 +76,41 @@ internal fun patchVideoCaptionAutoTranslation() {
     ).scopedMatchAllOrNull().orEmpty()
     if (videoTabMatches.isEmpty()) {
         throw PatchException("NewX video-tab caption callers not found in $VIDEO_TAB_PACKAGE")
+    }
+
+    val mediaGalleryMatches = Fingerprint(
+        definingClass = MEDIA_GALLERY_PACKAGE,
+        filters = listOf(methodCall(smali = flatTextSmali)),
+    ).scopedMatchAllOrNull().orEmpty()
+    if (mediaGalleryMatches.isEmpty()) {
+        throw PatchException("NewX media gallery caption callers not found in $MEDIA_GALLERY_PACKAGE")
+    }
+
+    val bioMatches = buildList {
+        addAll(
+            Fingerprint(
+                definingClass = MINIPROFILE_PACKAGE,
+                filters = listOf(methodCall(smali = flatTextSmali)),
+            ).scopedMatchAllOrNull().orEmpty(),
+        )
+        addAll(
+            Fingerprint(
+                definingClass = PROFILE_PACKAGE,
+                filters = listOf(methodCall(smali = flatTextSmali)),
+                custom = { _, classDef ->
+                    classDef.type.removePrefix(PROFILE_PACKAGE).indexOf('/') < 0
+                },
+            ).scopedMatchAllOrNull().orEmpty(),
+        )
+        addAll(
+            Fingerprint(
+                definingClass = ARTICLE_CONTENT_PACKAGE,
+                filters = listOf(methodCall(smali = flatTextSmali)),
+            ).scopedMatchAllOrNull().orEmpty(),
+        )
+    }
+    if (bioMatches.isEmpty()) {
+        throw PatchException("NewX bio caption callers not found")
     }
 
     val allEntitiesField = requireExactlyOne(
@@ -102,8 +144,49 @@ internal fun patchVideoCaptionAutoTranslation() {
         returnObject(reg)
     }
 
+    val videoHooked = hookFlatEntityTextCallers(
+        matches = videoTabMatches,
+        flatTextSmali = flatTextSmali,
+        rangeDescriptor = rangeDescriptor,
+        translatorMethodName = "translateVideoCaption",
+        label = "video-tab caption",
+    )
+    if (videoHooked < 3) {
+        throw PatchException("Expected at least 3 video-tab caption sites, found $videoHooked")
+    }
+
+    val mediaHooked = hookFlatEntityTextCallers(
+        matches = mediaGalleryMatches,
+        flatTextSmali = flatTextSmali,
+        rangeDescriptor = rangeDescriptor,
+        translatorMethodName = "translateVideoCaption",
+        label = "media-gallery caption",
+    )
+    if (mediaHooked < 1) {
+        throw PatchException("Expected at least 1 media-gallery caption site, found $mediaHooked")
+    }
+
+    val bioHooked = hookFlatEntityTextCallers(
+        matches = bioMatches,
+        flatTextSmali = flatTextSmali,
+        rangeDescriptor = rangeDescriptor,
+        translatorMethodName = "translateBioCaption",
+        label = "bio caption",
+    )
+    if (bioHooked < 3) {
+        throw PatchException("Expected at least 3 bio caption sites, found $bioHooked")
+    }
+}
+
+private fun hookFlatEntityTextCallers(
+    matches: List<Match>,
+    flatTextSmali: String,
+    rangeDescriptor: String,
+    translatorMethodName: String,
+    label: String,
+): Int {
     var hookedSites = 0
-    for (match in videoTabMatches) {
+    for (match in matches) {
         val originalMethod = match.method
         val preCloneCallCount = originalMethod.instructions.count { ins ->
             ins.opcode == Opcode.INVOKE_STATIC_RANGE &&
@@ -112,13 +195,13 @@ internal fun patchVideoCaptionAutoTranslation() {
         if (preCloneCallCount == 0) continue
 
         val originalRegisterCount = originalMethod.implementation?.registerCount
-            ?: throw PatchException("NewX video-tab caption method has no implementation: $originalMethod")
+            ?: throw PatchException("NewX $label method has no implementation: $originalMethod")
         val resReg = originalRegisterCount
         val scratch1 = originalRegisterCount + 1
         val scratch2 = originalRegisterCount + 2
         if (scratch2 > 255) {
             throw PatchException(
-                "NewX video-tab caption scratch register exceeds 8-bit Dalvik limit: v$scratch2",
+                "NewX $label scratch register exceeds 8-bit Dalvik limit: v$scratch2",
             )
         }
 
@@ -137,7 +220,7 @@ internal fun patchVideoCaptionAutoTranslation() {
             .asReversed()
         if (callIndices.size != preCloneCallCount) {
             throw PatchException(
-                "Expected $preCloneCallCount video-tab caption call(s) after clone in $method, found ${callIndices.size}",
+                "Expected $preCloneCallCount $label call(s) after clone in $method, found ${callIndices.size}",
             )
         }
 
@@ -155,7 +238,7 @@ internal fun patchVideoCaptionAutoTranslation() {
                 move(scratch2, entitiesReg, VIDEO_LIST_DESCRIPTOR)
                 invokeStatic(
                     methodReference(
-                        "$VIDEO_TRANSLATOR_DESCRIPTOR->translateVideoCaption(" +
+                        "$VIDEO_TRANSLATOR_DESCRIPTOR->$translatorMethodName(" +
                             "$VIDEO_STRING_DESCRIPTOR$VIDEO_OBJECT_DESCRIPTOR$VIDEO_LIST_DESCRIPTOR)$VIDEO_OBJECT_DESCRIPTOR",
                     ),
                     resReg,
@@ -200,8 +283,5 @@ internal fun patchVideoCaptionAutoTranslation() {
             hookedSites++
         }
     }
-
-    if (hookedSites < 3) {
-        throw PatchException("Expected at least 3 video-tab caption sites, found $hookedSites")
-    }
+    return hookedSites
 }

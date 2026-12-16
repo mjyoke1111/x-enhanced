@@ -328,6 +328,12 @@ val newXTranslatorPatch =
                         defaultValue = false,
                     )
                     toggle(
+                        id = "newx.translation.auto_all",
+                        strings = settingStrings("piko_newx_translation_auto_all"),
+                        order = 340,
+                        defaultValue = false,
+                    )
+                    toggle(
                         id = "newx.translation.auto",
                         strings = settingStrings("piko_newx_translation_auto"),
                         order = 350,
