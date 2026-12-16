@@ -1,3 +1,13 @@
+## [4.0.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.18.0...v4.0.0) (2026-12-16)
+
+### ⚠ BREAKING CHANGES
+
+* Removed upstream Instagram and legacy pre-NewX Twitter patches; X Enhanced now ships exclusively as a focused 79-patch bundle for X (12.48.1–12.51.0-prod.01).
+
+### ✨ New Features
+
+* remove Instagram and legacy Twitter patches, ship clean 79-patch X Enhanced bundle & production homepage ([afcaf1a](https://github.com/mjyoke1111/x-enhanced/commit/afcaf1ac74365e87efbd6bc939c8ba796cec6e4d))
+
 ## [3.18.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.17.0...v3.18.0) (2026-12-16)
 
 ### ✨ New Features

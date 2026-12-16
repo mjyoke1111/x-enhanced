@@ -243,6 +243,7 @@ Generated automatically from [`patches-list.json`](patches-list.json) on every r
 | [X Enhanced branding](#x-enhanced-branding) | Renames the app to X Enhanced and replaces the launcher icon with the X Enhanced logo. Do not enable this together with 'NewX: Restore Twitter branding'. |  |
 
 </details>
+
 <!-- PATCHES_END -->
 
 ---
