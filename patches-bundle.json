@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-16T15:27:16",
-  "description": "## [4.0.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.18.0...v4.0.0) (2026-12-16)\n\n### ⚠ BREAKING CHANGES\n\n* Removed upstream Instagram and legacy pre-NewX Twitter patches; X Enhanced now ships exclusively as a focused 79-patch bundle for X (12.48.1–12.51.0-prod.01).\n\n### ✨ New Features\n\n* remove Instagram and legacy Twitter patches, ship clean 79-patch X Enhanced bundle & production homepage ([e281a5d](https://github.com/mjyoke1111/x-enhanced/commit/e281a5da132551548406b8369fb0ae6304e64249))",
-  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v4.0.0/patches-4.0.0.mpp",
+  "created_at": "2026-12-16T16:37:37",
+  "description": "## [4.1.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.0.0...v4.1.0) (2026-12-16)\n\n### ✨ New Features\n\n* **newx:** translate X Articles in WebView and in-app browser as well as native reader ([5a5e1f7](https://github.com/mjyoke1111/x-enhanced/commit/5a5e1f754ca2e1d1ba7b658bafccf3cc1e34fb9e))",
+  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v4.1.0/patches-4.1.0.mpp",
   "signature_download_url": "",
-  "version": "4.0.0"
+  "version": "4.1.0"
 }

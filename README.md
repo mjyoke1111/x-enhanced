@@ -151,7 +151,7 @@ Removing leftover upstream Instagram (`73` patches) and legacy pre-NewX Twitter 
 Generated automatically from [`patches-list.json`](patches-list.json) on every release.
 
 <!-- PATCHES_START -->
-> **[v4.0.0](https://github.com/mjyoke1111/x-enhanced/releases/tag/v4.0.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;79 patches total
+> **[v4.1.0](https://github.com/mjyoke1111/x-enhanced/releases/tag/v4.1.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;79 patches total
 <details>
 <summary>📦 NewX&nbsp;&nbsp;•&nbsp;&nbsp;79 patches</summary>
 <br>

@@ -1,3 +1,9 @@
+## [4.1.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.0.0...v4.1.0) (2026-12-16)
+
+### ✨ New Features
+
+* **newx:** translate X Articles in WebView and in-app browser as well as native reader ([43fc358](https://github.com/mjyoke1111/x-enhanced/commit/43fc358a8d5ef6f8fb728632a1879ea0e4a51a1d))
+
 ## [4.0.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.18.0...v4.0.0) (2026-12-16)
 
 ### ⚠ BREAKING CHANGES
