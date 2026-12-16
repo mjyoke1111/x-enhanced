@@ -72,6 +72,13 @@ Nothing changes until you switch it on, and every toggle reverts without reinsta
 [Patch catalog](PATCHES.md) · [Changelog](CHANGELOG.md) · [Credits](CREDITS.md) ·
 [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/mjyoke1111/x-enhanced/issues)
 
+## Patch catalog
+
+Generated from [`patches-list.json`](patches-list.json) on every release.
+
+<!-- PATCHES_START -->
+<!-- PATCHES_END -->
+
 ## Support
 
 <p align="center">
