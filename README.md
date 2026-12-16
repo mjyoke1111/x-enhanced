@@ -22,6 +22,7 @@
 <p>
   <a href="https://buymeacoffee.com/mjyoke1111"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee" /></a>
   <a href="https://github.com/mjyoke1111/mjyoke-morphe-patches"><img src="https://img.shields.io/badge/all%20sets-one%20source-7C3AED?style=for-the-badge" alt="MJYOKE1111 Patches" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/network/members"><img src="https://img.shields.io/github/forks/mjyoke1111/x-enhanced?style=for-the-badge&color=38BDF8&label=Forks" alt="GitHub Forks"></a>
 </p>
 
 </div>
@@ -71,6 +72,13 @@ Nothing changes until you switch it on, and every toggle reverts without reinsta
 [Patch catalog](PATCHES.md) · [Changelog](CHANGELOG.md) · [Credits](CREDITS.md) ·
 [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/mjyoke1111/x-enhanced/issues)
 
-<br/>
+## Support
 
-<p align="center"><a href="https://buymeacoffee.com/mjyoke1111"><b>☕ Buy me a coffee</b></a></p>
+<p align="center">
+  If <strong>X Enhanced</strong> saves you time, consider supporting ongoing development:
+</p>
+<p align="center">
+  <a href="https://buymeacoffee.com/mjyoke1111" target="_blank" rel="noopener noreferrer">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48">
+  </a>
+</p>
