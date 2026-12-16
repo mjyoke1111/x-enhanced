@@ -160,6 +160,7 @@ public final class VideoCaptionTranslator {
             if (!shouldAutoTranslateVideoText(visible, target, excluded)) {
                 return wasTranslated ? new VideoCaptionResult(origText, origRange, origEntities) : null;
             }
+            PostTranslator.notifyVisiblePostRendered(null, visible);
 
             TranslationProvider provider = PostTranslator.inlineTextProvider();
             boolean bilingual = PostTranslator.bilingualEnabled();
@@ -200,6 +201,17 @@ public final class VideoCaptionTranslator {
                 stateHolder = getOrCreateState(stateKey, null);
                 WAITING_VIDEO_ORIGINALS.put(stateHolder, new VideoOriginal(origText, origRange, origEntities));
                 PostTranslator.readComposeStateValue(stateHolder);
+            }
+
+            String lateCached = lookupCachedVideoText(provider, visible, target, bilingual, excluded);
+            if (lateCached != null) {
+                VideoCaptionResult ready = buildTranslatedResult(lateCached, origText, origRange, origEntities);
+                postVideoStateIfPending(stateHolder, ready);
+                return ready;
+            }
+
+            if (PostTranslator.isTextPrefetchActive(provider, visible, target)) {
+                return wasTranslated ? new VideoCaptionResult(origText, origRange, origEntities) : null;
             }
 
             if (VIDEO_IN_FLIGHT.add(stateKey)) {
@@ -355,6 +367,73 @@ public final class VideoCaptionTranslator {
         return PostTranslator.formatBilingual(translated, visibleText, bilingual);
     }
 
+    static void onPrefetchedTranslation(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage,
+            TranslationResult result
+    ) {
+        if (provider == null || visibleText == null || targetLanguage == null || result == null) {
+            return;
+        }
+        boolean bilingual = PostTranslator.bilingualEnabled();
+        Object stateHolder = getExistingState(videoStateKey(provider, targetLanguage, bilingual, visibleText));
+        if (stateHolder == null) {
+            TranslationProvider primary = PostTranslator.inlineTextProvider();
+            if (primary != null && !primary.id().equals(provider.id())) {
+                stateHolder = getExistingState(videoStateKey(primary, targetLanguage, bilingual, visibleText));
+            }
+        }
+        if (stateHolder == null) return;
+
+        Set<String> excluded = TranslatorConfig.shared().excludedLanguages();
+        String displayText = formatVideoResultIfValid(
+                result, visibleText, targetLanguage, bilingual, excluded
+        );
+        Object payload;
+        if (displayText == null) {
+            payload = VIDEO_SKIPPED;
+        } else {
+            VideoOriginal orig = WAITING_VIDEO_ORIGINALS.get(stateHolder);
+            if (orig == null) return;
+            payload = buildTranslatedResult(displayText, orig.text, orig.displayTextRange, orig.entities);
+        }
+        postVideoStateIfPending(stateHolder, payload);
+    }
+
+    static void onPrefetchedFailure(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage
+    ) {
+        if (provider == null || visibleText == null || targetLanguage == null) return;
+        boolean bilingual = PostTranslator.bilingualEnabled();
+        Object stateHolder = getExistingState(videoStateKey(provider, targetLanguage, bilingual, visibleText));
+        if (stateHolder == null) {
+            TranslationProvider primary = PostTranslator.inlineTextProvider();
+            if (primary != null && !primary.id().equals(provider.id())) {
+                stateHolder = getExistingState(videoStateKey(primary, targetLanguage, bilingual, visibleText));
+            }
+        }
+        if (stateHolder == null) return;
+        postVideoStateIfPending(stateHolder, new FailedEntry(System.currentTimeMillis()));
+    }
+
+    static Object registerWaitingStateForTest(
+            TranslationProvider provider,
+            String visibleText,
+            String targetLanguage,
+            boolean bilingual,
+            String origText,
+            @Nullable Object origRange,
+            @Nullable List<?> origEntities
+    ) {
+        String stateKey = videoStateKey(provider, targetLanguage, bilingual, visibleText);
+        Object holder = getOrCreateState(stateKey, null);
+        WAITING_VIDEO_ORIGINALS.put(holder, new VideoOriginal(origText, origRange, origEntities));
+        return holder;
+    }
+
     private static VideoCaptionResult buildTranslatedResult(
             String displayText,
             String origText,
@@ -432,6 +511,30 @@ public final class VideoCaptionTranslator {
         }
         if (videoResultBuilderForTest != null || PostTranslator.composeBridgeForTest != null) {
             PostTranslator.writeComposeStateValue(stateHolder, payload);
+        }
+    }
+
+    private static void postVideoStateIfPending(Object stateHolder, @Nullable Object payload) {
+        try {
+            Looper looper = Looper.getMainLooper();
+            if (looper != null && mainHandler().post(() -> {
+                try {
+                    Object current = PostTranslator.readComposeStateValue(stateHolder);
+                    if (current == null || current instanceof FailedEntry) {
+                        PostTranslator.writeComposeStateValue(stateHolder, payload);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            })) {
+                return;
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+        }
+        if (videoResultBuilderForTest != null || PostTranslator.composeBridgeForTest != null) {
+            Object current = PostTranslator.readComposeStateValue(stateHolder);
+            if (current == null || current instanceof FailedEntry) {
+                PostTranslator.writeComposeStateValue(stateHolder, payload);
+            }
         }
     }
 

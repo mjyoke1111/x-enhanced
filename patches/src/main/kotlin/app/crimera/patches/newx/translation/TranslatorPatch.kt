@@ -20,6 +20,7 @@ import app.crimera.patches.common.scopedMatchAllOrNull
 import app.crimera.patches.common.valueReachesRegister
 import app.crimera.patches.newx.misc.canonicalurls.resolveUrlEntityFields
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
+import app.crimera.patches.newx.misc.extension.newXInitHook
 import app.crimera.patches.newx.misc.postoptions.TRANSLATE_ACTION
 import app.crimera.patches.newx.misc.postoptions.newXPostOption
 import app.crimera.patches.newx.models.ResolvedNewXPostModels
@@ -82,11 +83,15 @@ private const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 private const val STRING_DESCRIPTOR = "Ljava/lang/String;"
 private const val LIST_DESCRIPTOR = "Ljava/util/List;"
 private const val MAP_DESCRIPTOR = "Ljava/util/Map;"
+private const val CONTEXT_DESCRIPTOR = "Landroid/content/Context;"
 private const val UNIT_DESCRIPTOR = "Lkotlin/Unit;"
 private const val FUNCTION1_DESCRIPTOR = "Lkotlin/jvm/functions/Function1;"
 private const val COMPOSER_DESCRIPTOR = "Landroidx/compose/runtime/Composer;"
 private const val GROK_PACKAGE = "Lcom/x/urt/items/post/translate/grok/"
 
+private const val INIT_ON_APP_CREATE_METHOD = "initOnAppCreate($CONTEXT_DESCRIPTOR)V"
+private const val RESOLVE_DETAIL_INITIAL_METHOD =
+    "resolveDetailInitialTranslation($OBJECT_DESCRIPTOR$OBJECT_DESCRIPTOR)$OBJECT_DESCRIPTOR"
 private const val TRANSLATE_METHOD = "translate(Ljava/lang/Object;Ljava/lang/Object;)Z"
 private const val SHOULD_ENABLE_FEATURE_METHOD = "shouldEnableFeature(Z)Z"
 private const val SHOULD_ENABLE_POLL_METHOD = "shouldEnablePollTranslation(Z)Z"
@@ -94,7 +99,6 @@ private const val SHOULD_SHOW_BUTTON_METHOD = "shouldShowButton(Z)Z"
 private const val USE_ORIGINAL_SETTINGS_METHOD = "useOriginalSettings(Z)Z"
 private const val USE_TIMELINE_ORIGINAL_SETTINGS_METHOD = "useTimelineOriginalSettings(Z)Z"
 private const val SHOULD_CREATE_TIMELINE_TRANSLATOR_METHOD = "shouldCreateTimelineTranslator(Z)Z"
-private const val SHOULD_USE_SERVER_AVAILABLE_METHOD = "shouldUseServerAvailable(Z)Z"
 private const val OVERRIDE_SURFACE_FLAG_METHOD = "overrideSurfaceFeatureFlag(Ljava/lang/String;Z)Z"
 private const val SHOULD_ENABLE_COMMUNITY_NOTE_AUTO_METHOD = "shouldEnableCommunityNoteAutoTranslate(Z)Z"
 private const val SHOULD_ENABLE_BIO_AUTO_METHOD = "shouldEnableBioAutoTranslate(Z)Z"
@@ -330,6 +334,12 @@ val newXTranslatorPatch =
                         defaultValue = false,
                     )
                     toggle(
+                        id = "newx.translation.pretranslate_hold",
+                        strings = settingStrings("piko_newx_translation_pretranslate_hold"),
+                        order = 360,
+                        defaultValue = true,
+                    )
+                    toggle(
                         id = "newx.translation.article_auto",
                         strings = settingStrings("piko_newx_translation_article_auto"),
                         order = 375,
@@ -424,8 +434,24 @@ val newXTranslatorPatch =
             patchQuotedPostAutoTranslation()
             patchNestedQuotedPostAutoTranslation()
             patchVideoCaptionAutoTranslation()
+            hookTranslatorAppInit()
         }
     }
+
+private fun hookTranslatorAppInit() {
+    val applicationOnCreate = newXInitHook.fingerprint.method
+    val contextReg = applicationOnCreate.p0Register
+    applicationOnCreate.insertHook(0, relocateBranchTargets = false) {
+        val initRef = methodReference("$POST_TRANSLATOR_DESCRIPTOR->$INIT_ON_APP_CREATE_METHOD")
+        if (contextReg < 16) {
+            invokeStatic(initRef, contextReg)
+        } else {
+            val ctx = scratchRegister(RegisterLimit.FOUR_BIT)
+            move(ctx, contextReg, CONTEXT_DESCRIPTOR)
+            invokeStatic(initRef, ctx)
+        }
+    }
+}
 
 private fun patchPostMenuBridges(timelineModels: ResolvedNewXTimelineModels) {
     val extensionClass = mutableClassDefBy(POST_TRANSLATOR_DESCRIPTOR)
@@ -2036,19 +2062,100 @@ private fun patchDetailServerAvailableOverride(
         },
     ) ?: return
 
-    val checkIndices = ctor.instructions.withIndex().filter { (_, ins) ->
+    val ctorInstructions = ctor.instructions.toList()
+    val checkIndices = ctorInstructions.withIndex().filter { (_, ins) ->
         ins.opcode == Opcode.INSTANCE_OF &&
             ins.getReference<TypeReference>()?.type == availableDescriptor
     }.map { it.index }.asReversed()
 
+    val completedCall = requireAtMostOne(
+        "NewX focused Grok constructor Completed call in $ctor",
+        ctorInstructions.withIndex().filter { (_, ins) ->
+            ins.opcode in setOf(Opcode.INVOKE_DIRECT, Opcode.INVOKE_DIRECT_RANGE) &&
+                ins.getReference<MethodReference>()?.toString() == path.completedConstructor.toString()
+        },
+    )
+    val availableMapperCall = completedCall?.let { completed ->
+        requireAtMostOne(
+            "NewX focused Grok constructor Available-to-TranslatedPost mapper in $ctor",
+            ctorInstructions.withIndex().filter { (index, ins) ->
+                index < completed.index &&
+                    ins.opcode in setOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANGE) &&
+                    ins.getReference<MethodReference>()?.let { ref ->
+                        ref.parameterTypes.map(CharSequence::toString) == listOf(availableDescriptor) &&
+                            ref.returnType == path.translatedPostConstructor.definingClass
+                    } == true
+            },
+        )
+    }
+
+    if (availableMapperCall != null && completedCall != null) {
+        val availableRegister = requireExactlyOne(
+            "NewX focused Grok Available register at mapper call in $ctor",
+            availableMapperCall.value.registersUsed,
+        )
+        val labelRegister = completedCall.value.registersUsed[2]
+        if (availableRegister == labelRegister) {
+            throw PatchException(
+                "NewX focused Grok label register v$labelRegister aliases Available register in $ctor",
+            )
+        }
+        val labelClobbered =
+            (availableMapperCall.index until completedCall.index).any { idx ->
+                val ins = ctorInstructions[idx]
+                ins is OneRegisterInstruction && ins.opcode.setsRegister() && ins.registerA == labelRegister
+            }
+        if (labelClobbered) {
+            throw PatchException(
+                "NewX focused Grok label register v$labelRegister is overwritten before Completed.<init> in $ctor",
+            )
+        }
+        if (checkIndices.any { it >= availableMapperCall.index }) {
+            throw PatchException(
+                "NewX focused Grok Available check appears at or after mapper call in $ctor",
+            )
+        }
+        ctor.insertHook(index = availableMapperCall.index, relocateBranchTargets = true) {
+            val formatRef = methodReference(
+                "$POST_TRANSLATOR_DESCRIPTOR->formatTimelineSourceLabel(" +
+                    "$STRING_DESCRIPTOR$OBJECT_DESCRIPTOR)$STRING_DESCRIPTOR",
+            )
+            if (labelRegister < 16 && availableRegister < 16) {
+                invokeStatic(formatRef, labelRegister, availableRegister)
+                moveResult(labelRegister, STRING_DESCRIPTOR)
+            } else {
+                val label = scratchRegister(RegisterLimit.FOUR_BIT)
+                val available = scratchRegister(RegisterLimit.FOUR_BIT)
+                move(label, labelRegister, STRING_DESCRIPTOR)
+                move(available, availableRegister, OBJECT_DESCRIPTOR)
+                invokeStatic(formatRef, label, available)
+                moveResult(label, STRING_DESCRIPTOR)
+                move(labelRegister, label, STRING_DESCRIPTOR)
+            }
+        }
+    }
+
     for (index in checkIndices) {
-        val resultRegister = (ctor.instructions[index] as TwoRegisterInstruction).registerA
-        ctor.insertHook(index = index + 1, relocateBranchTargets = true) {
-            val reg = scratchRegister(RegisterLimit.FOUR_BIT)
-            move(reg, resultRegister, "Z")
-            invokeStatic(methodReference("$POST_TRANSLATOR_DESCRIPTOR->$SHOULD_USE_SERVER_AVAILABLE_METHOD"), reg)
-            moveResult(reg, "Z")
-            move(resultRegister, reg, "Z")
+        val rawReg = (ctorInstructions[index] as TwoRegisterInstruction).registerB
+        if (rawReg == ctor.p0Register) {
+            throw PatchException(
+                "NewX focused Grok raw translation register v$rawReg aliases presenter parameter in $ctor",
+            )
+        }
+        ctor.insertHook(index = index, relocateBranchTargets = true) {
+            val resolveRef = methodReference("$POST_TRANSLATOR_DESCRIPTOR->$RESOLVE_DETAIL_INITIAL_METHOD")
+            if (ctor.p0Register < 16 && rawReg < 16) {
+                invokeStatic(resolveRef, ctor.p0Register, rawReg)
+                moveResult(rawReg, OBJECT_DESCRIPTOR)
+            } else {
+                val presenter = scratchRegister(RegisterLimit.FOUR_BIT)
+                val original = scratchRegister(RegisterLimit.FOUR_BIT)
+                move(presenter, ctor.p0Register, OBJECT_DESCRIPTOR)
+                move(original, rawReg, OBJECT_DESCRIPTOR)
+                invokeStatic(resolveRef, presenter, original)
+                moveResult(original, OBJECT_DESCRIPTOR)
+                move(rawReg, original, OBJECT_DESCRIPTOR)
+            }
         }
     }
 }

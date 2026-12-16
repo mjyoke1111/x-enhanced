@@ -250,6 +250,115 @@ public final class NewXTimelineFilter {
         return result;
     }
 
+    /** Paired canonical, quoted, and nested-quoted post entry extracted for prefetching. */
+    public static final class PrefetchPostEntry {
+        public final Object canonicalPost;
+        public final Object quotedPost;
+        public final Object nestedQuotedPost;
+
+        PrefetchPostEntry(Object canonicalPost, Object quotedPost, Object nestedQuotedPost) {
+            this.canonicalPost = canonicalPost;
+            this.quotedPost = quotedPost;
+            this.nestedQuotedPost = nestedQuotedPost;
+        }
+    }
+
+    /**
+     * Collects paired canonical, quoted, and nested-quoted posts from {@code timelineItems} in
+     * top-to-bottom display order for background translation prefetching, bounded by
+     * {@code maxEntries} (tail-slicing when {@code timelineItems} exceeds {@code maxEntries}).
+     */
+    public static void extractTimelineEntriesForPrefetch(
+            Object timelineItems,
+            List<PrefetchPostEntry> outEntries,
+            int maxEntries
+    ) {
+        extractTimelineEntriesForPrefetch(timelineItems, outEntries, maxEntries, PRODUCTION_MODEL_ACCESS);
+    }
+
+    static void extractTimelineEntriesForPrefetch(
+            Object timelineItems,
+            List<PrefetchPostEntry> outEntries,
+            int maxEntries,
+            TimelineModelAccess modelAccess
+    ) {
+        if (outEntries == null || maxEntries <= 0 || !(timelineItems instanceof Iterable<?> iterable)) {
+            return;
+        }
+        if (timelineItems instanceof List<?> list) {
+            int start = Math.max(0, list.size() - maxEntries);
+            for (int i = start; i < list.size(); i++) {
+                if (outEntries.size() >= maxEntries) break;
+                extractSingleItemEntries(list.get(i), outEntries, maxEntries, modelAccess);
+            }
+            return;
+        }
+        for (Object item : iterable) {
+            if (outEntries.size() >= maxEntries) break;
+            extractSingleItemEntries(item, outEntries, maxEntries, modelAccess);
+        }
+    }
+
+    private static void extractSingleItemEntries(
+            Object item,
+            List<PrefetchPostEntry> outEntries,
+            int maxEntries,
+            TimelineModelAccess modelAccess
+    ) {
+        if (item == null || outEntries.size() >= maxEntries) return;
+        try {
+            Object candidate = modelAccess.isModuleItem(item) ? modelAccess.getModuleItem(item) : item;
+            if (candidate == null) return;
+            if (modelAccess.isPost(candidate)) {
+                collectPostEntryForPrefetch(candidate, outEntries, modelAccess);
+            } else if (modelAccess.isModule(candidate)) {
+                collectModuleEntriesForPrefetch(candidate, outEntries, maxEntries, modelAccess, 0);
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private static void collectModuleEntriesForPrefetch(
+            Object module,
+            List<PrefetchPostEntry> outEntries,
+            int maxEntries,
+            TimelineModelAccess modelAccess,
+            int depth
+    ) {
+        if (depth > 2) return;
+        List<?> children = modelAccess.getModuleChildren(module);
+        if (children == null || children.isEmpty()) return;
+        for (Object child : children) {
+            if (outEntries.size() >= maxEntries) break;
+            if (child == null) continue;
+            try {
+                Object childItem = modelAccess.isModuleItem(child) ? modelAccess.getModuleItem(child) : child;
+                if (childItem == null) continue;
+                if (modelAccess.isPost(childItem)) {
+                    collectPostEntryForPrefetch(childItem, outEntries, modelAccess);
+                } else if (modelAccess.isModule(childItem)) {
+                    collectModuleEntriesForPrefetch(childItem, outEntries, maxEntries, modelAccess, depth + 1);
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static void collectPostEntryForPrefetch(
+            Object postItem,
+            List<PrefetchPostEntry> outEntries,
+            TimelineModelAccess modelAccess
+    ) {
+        Object effective = modelAccess.getEffectiveCanonicalPost(postItem);
+        Object quoted = modelAccess.getQuotedCanonicalPost(postItem);
+        Object nested = QuotedPostTranslator.isNestedEnabled()
+                ? modelAccess.getNestedQuotedCanonicalPost(postItem)
+                : null;
+        if (effective != null || quoted != null || nested != null) {
+            outEntries.add(new PrefetchPostEntry(effective, quoted, nested));
+        }
+    }
+
     /**
      * Collects effective and quoted canonical posts from {@code timelineItems} in top-to-bottom
      * display order for background translation prefetching, bounded by {@code maxPosts}.

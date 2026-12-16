@@ -112,6 +112,37 @@ final class TranslationHttp {
         }
     }
 
+    static void prewarmConnection(String url) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            HttpURLConnection connection = open("GET", url, null, 3_000);
+            connection.setConnectTimeout(3_000);
+            int status = connection.getResponseCode();
+            if (status >= HttpURLConnection.HTTP_OK && status < HttpURLConnection.HTTP_MULT_CHOICE) {
+                try (InputStream stream = connection.getInputStream()) {
+                    if (stream != null) {
+                        byte[] buf = new byte[1024];
+                        while (stream.read(buf) != -1) {
+                            // Drain stream so HttpURLConnection returns the keep-alive TLS socket to the pool.
+                        }
+                    }
+                }
+            } else {
+                try (InputStream err = connection.getErrorStream()) {
+                    if (err != null) {
+                        byte[] buf = new byte[512];
+                        while (err.read(buf) != -1) {
+                            // Drain error stream.
+                        }
+                    }
+                } finally {
+                    connection.disconnect();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     static String get(String url, Map<String, String> headers) throws IOException {
         return executeWithRetry(() -> {
             HttpURLConnection connection = open("GET", url, headers, READ_TIMEOUT_MILLIS);

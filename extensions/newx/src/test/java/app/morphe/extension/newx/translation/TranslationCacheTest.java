@@ -270,16 +270,16 @@ public final class TranslationCacheTest {
     }
 
     @Test
-    public void inMemoryCacheRetainsUpTo2048Entries() {
+    public void inMemoryCacheRetainsUpTo4096Entries() {
         TranslationProvider stub = stubProvider("cap", "Cap");
-        for (int i = 0; i < 2050; i++) {
+        for (int i = 0; i < 4098; i++) {
             TranslationCache.put(stub, "ja", "en", "text-" + i, new TranslationResult("tr-" + i, "ja"));
         }
         assertNull(TranslationCache.get(stub, "ja", "en", "text-0"));
         assertNull(TranslationCache.get(stub, "ja", "en", "text-1"));
         assertNotNull(TranslationCache.get(stub, "ja", "en", "text-2"));
-        assertNotNull(TranslationCache.get(stub, "ja", "en", "text-1024"));
-        assertNotNull(TranslationCache.get(stub, "ja", "en", "text-2049"));
+        assertNotNull(TranslationCache.get(stub, "ja", "en", "text-2048"));
+        assertNotNull(TranslationCache.get(stub, "ja", "en", "text-4097"));
     }
 
     @Test
@@ -314,9 +314,9 @@ public final class TranslationCacheTest {
     }
 
     @Test
-    public void diskCacheCapsSnapshotAt1024EntriesAndOneMibPayload() throws Exception {
+    public void diskCacheCapsSnapshotAt2048EntriesAndTwoMibPayload() throws Exception {
         TranslationProvider stub = stubProvider("limit", "Limit");
-        for (int i = 0; i < 1200; i++) {
+        for (int i = 0; i < 2200; i++) {
             TranslationCache.put(stub, "ja", "en", "k-" + i, new TranslationResult("v-" + i, "ja"));
         }
 
@@ -327,16 +327,16 @@ public final class TranslationCacheTest {
         int loadedCount = TranslationCache.loadDiskCacheFromFileForTest(
                 countCappedFile, TranslationCache.currentEpoch()
         );
-        assertEquals(1024, loadedCount);
+        assertEquals(2048, loadedCount);
         assertNull(TranslationCache.get(stub, "ja", "en", "k-0"));
-        assertNull(TranslationCache.get(stub, "ja", "en", "k-175"));
-        assertNotNull(TranslationCache.get(stub, "ja", "en", "k-176"));
-        assertNotNull(TranslationCache.get(stub, "ja", "en", "k-1199"));
+        assertNull(TranslationCache.get(stub, "ja", "en", "k-151"));
+        assertNotNull(TranslationCache.get(stub, "ja", "en", "k-152"));
+        assertNotNull(TranslationCache.get(stub, "ja", "en", "k-2199"));
 
-        // Verify 1 MiB UTF-8 payload byte cap retains newest entries and drops oldest.
+        // Verify 2 MiB UTF-8 payload byte cap retains newest entries and drops oldest.
         TranslationCache.clear();
         String bigValue = repeatChar('x', 220_000);
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 11; i++) {
             TranslationCache.put(stub, "ja", "en", "big-" + i, new TranslationResult(bigValue + i, "ja"));
         }
         File byteCappedFile = new File(temp.getRoot(), "byte_cap.bin");
@@ -346,11 +346,11 @@ public final class TranslationCacheTest {
         int loadedBig = TranslationCache.loadDiskCacheFromFileForTest(
                 byteCappedFile, TranslationCache.currentEpoch()
         );
-        assertEquals(4, loadedBig);
+        assertEquals(9, loadedBig);
         assertNull(TranslationCache.get(stub, "ja", "en", "big-0"));
         assertNull(TranslationCache.get(stub, "ja", "en", "big-1"));
         assertNotNull(TranslationCache.get(stub, "ja", "en", "big-2"));
-        assertNotNull(TranslationCache.get(stub, "ja", "en", "big-5"));
+        assertNotNull(TranslationCache.get(stub, "ja", "en", "big-10"));
     }
 
     @Test

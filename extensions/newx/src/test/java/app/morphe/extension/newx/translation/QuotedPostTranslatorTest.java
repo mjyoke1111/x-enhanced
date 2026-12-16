@@ -25,6 +25,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -408,6 +410,130 @@ public final class QuotedPostTranslatorTest {
         assertNotNull(updated);
         assertTrue(updated instanceof QuotedPostTranslator.QuotedResult);
         assertEquals("Prefetched Bing Quote", ((QuotedPostTranslator.QuotedResult) updated).text);
+    }
+
+    @Test
+    public void onScreenBatchingCoalescesMultipleQuotesIntoSingleBatchCall() throws Exception {
+        putBooleanSetting(PostTranslator.AUTO_SETTING, true);
+        putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, true);
+        PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(new ArrayList<>());
+        QuotedPostTranslator.quotedResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                new QuotedPostTranslator.QuotedResult(display, "RANGE", "ENTITIES");
+
+        AtomicInteger singleCalls = new AtomicInteger();
+        List<Integer> batchSizes = Collections.synchronizedList(new ArrayList<>());
+        TranslationProvider batchProvider = new TranslationProvider() {
+            @Override public String id() { return "google"; }
+            @Override public String displayName() { return "Google"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+            @Override public boolean supportsMixedLanguageBatch() { return true; }
+            @Override public TranslationResult translateText(String text, String s, String tg) {
+                singleCalls.incrementAndGet();
+                return new TranslationResult("T:" + text, "ja");
+            }
+            @Override public List<TranslationResult> translateBatch(List<String> texts, String s, String tg) {
+                batchSizes.add(texts.size());
+                List<TranslationResult> out = new ArrayList<>(texts.size());
+                for (String t : texts) out.add(new TranslationResult("T:" + t, "ja"));
+                return out;
+            }
+            @Override public TranslationResult translatePost(String id, String text, String tg) {
+                return translateText(text, null, tg);
+            }
+        };
+        PostTranslator.googleProviderForTest = batchProvider;
+
+        List<String> texts = java.util.Arrays.asList("第一条引用内容", "二番目の引用テキスト", "세 번째 인용 글");
+        for (String t : texts) {
+            assertNull(QuotedPostTranslator.translateQuotedPost(t, null, null));
+        }
+
+        // Flush frame-boundary batch coalescer -> runs single 3-item batch on QUOTED_EXECUTOR.
+        shadowOf(Looper.getMainLooper()).idle();
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (System.currentTimeMillis() < deadline && batchSizes.isEmpty()) {
+            Thread.sleep(5L);
+        }
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals(0, singleCalls.get());
+        assertEquals(Collections.singletonList(3), batchSizes);
+
+        for (String t : texts) {
+            Object ready = QuotedPostTranslator.translateQuotedPost(t, null, null);
+            assertTrue(ready instanceof QuotedPostTranslator.QuotedResult);
+            assertEquals("T:" + t, ((QuotedPostTranslator.QuotedResult) ready).text);
+        }
+    }
+
+    @Test
+    public void skipsDuplicateRequestWhenPrefetchActiveAndRecoversOnPrefetchFailure() throws Exception {
+        putBooleanSetting(PostTranslator.AUTO_SETTING, true);
+        putBooleanSetting(QuotedPostTranslator.QUOTED_AUTO_SETTING, true);
+        putBooleanSetting(PostTranslator.FALLBACK_GOOGLE_SETTING, false);
+        PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(new ArrayList<>());
+        QuotedPostTranslator.quotedResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                new QuotedPostTranslator.QuotedResult(display, "RANGE", "ENTITIES");
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationProvider failingGated = new TranslationProvider() {
+            @Override public String id() { return "google"; }
+            @Override public String displayName() { return "Google"; }
+            @Override public boolean supportsText() { return true; }
+            @Override public boolean supportsNativeBatch() { return true; }
+            @Override public TranslationResult translateText(String text, String s, String tg) throws java.io.IOException {
+                providerCalls.incrementAndGet();
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new java.io.IOException("simulated error");
+            }
+            @Override public TranslationResult translatePost(String id, String text, String tg) throws java.io.IOException {
+                return translateText(text, null, tg);
+            }
+        };
+        PostTranslator.googleProviderForTest = failingGated;
+
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            String target = PostTranslator.resolveTargetLanguage();
+            String qText = "これはプリフェッチ引用テストです";
+            Thread bg = new Thread(() -> PostTranslator.prefetchBatchForTest(
+                    Collections.emptyList(),
+                    Collections.singletonList(qText),
+                    failingGated,
+                    target,
+                    false,
+                    Collections.emptySet(),
+                    Runnable::run
+            ));
+            bg.start();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(PostTranslator.isTextPrefetchActive(failingGated, qText, target));
+
+            // On-screen quote render sees active prefetch -> 0 duplicate provider calls.
+            assertNull(QuotedPostTranslator.translateQuotedPost(qText, null, null));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, providerCalls.get());
+
+            // Release prefetch to fail -> waiting quoted holder records FailedEntry and avoids retrying immediately.
+            release.countDown();
+            bg.join(5_000L);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertNull(QuotedPostTranslator.translateQuotedPost(qText, null, null));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, providerCalls.get());
+        } finally {
+            Locale.setDefault(previous);
+        }
     }
 
     private static final class InMemoryComposeBridge implements PostTranslator.ComposeBridgeForTest {

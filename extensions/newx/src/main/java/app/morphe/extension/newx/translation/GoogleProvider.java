@@ -146,6 +146,15 @@ public final class GoogleProvider implements TranslationProvider {
     }
 
     @Override
+    public boolean supportsMixedLanguageBatch() {
+        return true;
+    }
+
+    static String prewarmUrl() {
+        return "https://clients5.google.com/generate_204";
+    }
+
+    @Override
     public List<TranslationResult> translateBatch(
             List<String> texts,
             String sourceHint,

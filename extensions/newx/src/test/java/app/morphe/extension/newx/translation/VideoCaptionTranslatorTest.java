@@ -340,6 +340,55 @@ public final class VideoCaptionTranslatorTest {
         assertTrue(respanned.contains("https://example.com/clip"));
     }
 
+    @Test
+    public void onPrefetchedTranslationUpdatesWaitingHolderAndFailureMarksFailedEntry()
+            throws ReflectiveOperationException {
+        putBooleanSetting(PostTranslator.AUTO_SETTING, true);
+        putBooleanSetting(VideoCaptionTranslator.VIDEO_AUTO_SETTING, true);
+        PostTranslator.composeBridgeForTest = new InMemoryComposeBridge(new ArrayList<>());
+        VideoCaptionTranslator.videoResultBuilderForTest = (display, origText, origRange, origEntities) ->
+                new VideoCaptionTranslator.VideoCaptionResult(display, "RANGE", Collections.emptyList());
+
+        AtomicInteger calls = new AtomicInteger();
+        TranslationProvider stubGoogle = stubProvider("google", "ja", calls, t -> "T:" + t);
+        PostTranslator.googleProviderForTest = stubGoogle;
+
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.US);
+            String target = PostTranslator.resolveTargetLanguage();
+
+            String okCaption = "これは動画のキャプションです";
+            Object okHolder = VideoCaptionTranslator.registerWaitingStateForTest(
+                    stubGoogle, okCaption, target, false, okCaption, null, Collections.emptyList()
+            );
+            VideoCaptionTranslator.onPrefetchedTranslation(
+                    stubGoogle, okCaption, target, new TranslationResult("Prefetched Video Caption", "ja")
+            );
+            shadowOf(Looper.getMainLooper()).idle();
+
+            Object okVal = PostTranslator.readComposeStateValue(okHolder);
+            assertTrue(okVal instanceof VideoCaptionTranslator.VideoCaptionResult);
+            assertEquals("Prefetched Video Caption", ((VideoCaptionTranslator.VideoCaptionResult) okVal).text);
+
+            String failCaption = "これは失敗する動画キャプション";
+            Object failHolder = VideoCaptionTranslator.registerWaitingStateForTest(
+                    stubGoogle, failCaption, target, false, failCaption, null, Collections.emptyList()
+            );
+            VideoCaptionTranslator.onPrefetchedFailure(stubGoogle, failCaption, target);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            Object failVal = PostTranslator.readComposeStateValue(failHolder);
+            assertNotNull(failVal);
+            assertEquals("FailedEntry", failVal.getClass().getSimpleName());
+            // Within RETRY_TTL_MS, re-rendering returns null without launching a duplicate provider call.
+            assertNull(VideoCaptionTranslator.translateVideoCaption(failCaption, null, Collections.emptyList()));
+            assertEquals(0, calls.get());
+        } finally {
+            Locale.setDefault(previous);
+        }
+    }
+
     private static final class InMemoryComposeBridge implements PostTranslator.ComposeBridgeForTest {
         private final List<Object> createdInitialValues;
 

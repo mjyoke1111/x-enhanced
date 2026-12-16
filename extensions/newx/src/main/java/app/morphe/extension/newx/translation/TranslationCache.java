@@ -53,13 +53,13 @@ final class TranslationCache {
         }
     }
 
-    private static final int MAX_ENTRIES = 2048;
+    private static final int MAX_ENTRIES = 4096;
     private static final String DISK_CACHE_FILE_NAME = "piko_translation_cache_v1.bin";
     private static final String DISK_CACHE_TMP_NAME = "piko_translation_cache_v1.bin.tmp";
     private static final int DISK_MAGIC = 0x50494B4F;
     private static final int DISK_VERSION = 1;
-    private static final int MAX_DISK_ENTRIES = 1024;
-    private static final int MAX_DISK_BYTES = 1_048_576;
+    private static final int MAX_DISK_ENTRIES = 2048;
+    private static final int MAX_DISK_BYTES = 2_097_152;
     private static final int MAX_STRING_BYTES = 262_144;
     private static final long WRITE_DEBOUNCE_MS = 3_000L;
 

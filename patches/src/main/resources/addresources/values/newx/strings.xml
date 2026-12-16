@@ -547,6 +547,8 @@
     <string name="piko_newx_translation_translator_summary">Choose a free or custom translator and the target language</string>
     <string name="piko_newx_translation_auto_title">Auto-translate posts and replies</string>
     <string name="piko_newx_translation_auto_summary">Automatically translates every post, reply and poll choice that is not already in your target language, using the selected translator — in timelines, reply threads and post details.</string>
+    <string name="piko_newx_translation_pretranslate_hold_title">Pre-translate before showing</string>
+    <string name="piko_newx_translation_pretranslate_hold_summary">Briefly waits (up to 450 ms) on background feed loads to translate top posts before they appear, reducing untranslated flashes</string>
     <string name="piko_newx_translation_article_auto_title">Auto-translate articles</string>
     <string name="piko_newx_translation_article_auto_summary">Automatically translates native X Articles (title, summary, paragraphs, and captions) using the selected translator.</string>
     <string name="piko_newx_translation_menu_action">Translate</string>

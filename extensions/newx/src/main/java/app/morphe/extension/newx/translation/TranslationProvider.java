@@ -18,6 +18,11 @@ public interface TranslationProvider {
         return false;
     }
 
+    /** True when {@link #translateBatch} accurately auto-detects mixed source languages with {@code sourceHint=null}. */
+    default boolean supportsMixedLanguageBatch() {
+        return false;
+    }
+
     /** sourceHint may be null (auto-detect); targetLanguage is a BCP-47 tag like "en" or "pt-BR". */
     TranslationResult translateText(String text, String sourceHint, String targetLanguage) throws IOException;
 

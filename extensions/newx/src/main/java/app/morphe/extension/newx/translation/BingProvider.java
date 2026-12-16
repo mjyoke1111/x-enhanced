@@ -58,6 +58,15 @@ public final class BingProvider implements TranslationProvider {
     }
 
     @Override
+    public boolean supportsMixedLanguageBatch() {
+        return true;
+    }
+
+    static String prewarmUrl() {
+        return "https://edge.microsoft.com/";
+    }
+
+    @Override
     public TranslationResult translateText(
             String text,
             String sourceHint,
