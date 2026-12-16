@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- JDK 17 or newer
-- Android SDK with build-tools and a platform installed
+- JDK 21 (recommended) or JDK 17+
+- Android SDK (`platforms;android-36`, `build-tools;36.0.0`)
 - GitHub account with `packages:read` access to the Morphe/Piko GitHub Packages registries
 
 ## Environment
@@ -21,7 +21,7 @@ The Gradle build reads GitHub Packages credentials from `GITHUB_ACTOR` / `GITHUB
 ## Build
 
 ```bash
-./gradlew buildAndroid generatePatchesList
+./gradlew :extensions:newx:testDebugUnitTest :patches:test :patches:buildAndroid generatePatchesList
 ```
 
 Artifacts:

@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Android 12L+ / API 32+ (required by stock X `12.51.0-prod.01`; legacy `Twitter` and `Instagram` patches depend on their target APK versions)
+- Android 12L+ / API 32+ (required by stock X `12.51.0-prod.01`; supported NewX range is `12.48.1–12.51.0-prod.01`)
 - [Morphe Manager](https://morphe.software) installed
 - The **complete stock X APKM** (`12.48.1–12.51.0-prod.01`, including ABI and density splits — do not extract `base.apk` alone)
 
@@ -12,8 +12,8 @@
 
    <https://morphe.software/add-source?github=mjyoke1111/x-enhanced&name=X%20Enhanced>
 
-2. Open Morphe Manager and tap the **X** (or **Instagram**) app icon.
-3. Select the **complete stock APKM/APK** when prompted.
+2. Open Morphe Manager and tap the **X** app icon.
+3. Select the **complete stock APKM** when prompted.
 4. Enable the patches you want — **79 NewX patches** support X `12.48.1–12.51.0-prod.01` (enable **NewX: Clone** to install side-by-side as `com.twitter.android.xenhanced` / `X Enhanced`, or use root **Mount** mode on compatible setups; enable only one branding patch).
 5. Tap **Patch** and install the complete output.
 6. Keep updated inside the app via **X Enhanced → Advanced → App updates** when **NewX: App updates** is enabled.
@@ -26,7 +26,7 @@ Download the latest `patches-*.mpp` bundle from [Releases](https://github.com/mj
 
 ```bash
 java -jar cli.jar patch \
-  --patches patches-3.18.0.mpp \
+  --patches patches-4.0.0.mpp \
   X-12.51.0-prod.01.apkm
 ```
 

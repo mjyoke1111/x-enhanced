@@ -9,7 +9,6 @@ contributors. We are grateful for their effort and preserve their license and no
 |---------|--------|------|---------|
 | **Piko** | crimera and contributors | <https://github.com/crimera/piko> | GNU GPL-3.0 |
 | **Morphe Patcher / Morphe Patches** | MorpheApp | <https://github.com/MorpheApp> | GNU GPL-3.0 |
-| **material-color-utilities** | Google LLC | <https://github.com/material-foundation/material-color-utilities> | Apache-2.0 |
 
 ### What comes from Piko
 
@@ -19,13 +18,11 @@ contributors. We are grateful for their effort and preserve their license and no
 
 ### What X Enhanced changes
 
-- Adds `12.51.0-prod.01` to the NewX compatibility target (`versionCode 312510001`, `minSdk 32`)
-- Pulls in upstream `dev` resolver updates for timeline models, drawer, reply bar, photo gallery,
-  timeline refresh, navigation bar, and downloads
-- Makes `NewX: Hide post dividers` degrade gracefully when the legacy reply-facepile renderer is
-  not present in 12.51
-- Rebrands the repository homepage, release assets, and documentation as **X Enhanced**
-- Adds build/verification documentation and release automation
+- Adds `12.48.1–12.51.0-prod.01` NewX compatibility targets (`versionCode 312510001`, `minSdk 32`)
+- Strips leftover upstream Instagram and legacy pre-NewX Twitter modules so the bundle ships cleanly as **X Enhanced (79 patches)**
+- Adds instant scroll-ahead auto-translation (`+30 / -4`), unified mixed-language batching on Google (`clients5` anti-429 POST) & Bing Edge, `Pre-translate before showing` (`450 ms` hold), zero-flash Post Detail, `Application.onCreate` TLS/cache warm-up, video captions & nested sub-quotes, `113+` searchable languages, bilingual mode, and 10 providers
+- Adds Post Filter v3, custom/lossless/GIF/HLS/`.m4a` media downloads, root Mount & standalone Clone (`com.twitter.android.xenhanced`), in-app SHA-256 updater (`App updates`), biometric App Lock, opt-in withheld bypass relay, and `ScribesWorker` telemetry blocking
+- Adds build/verification tooling, 4-mode Morphe Patcher verification, and automated semantic-release CI
 
 ## License compliance
 

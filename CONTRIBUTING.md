@@ -4,9 +4,8 @@ Thanks for your interest in improving X Enhanced.
 
 ## Where to report what
 
-- **X Enhanced packaging, 12.51 compatibility, release issues:** open an issue in this repository.
-- **Patch behaviour or new features:** upstream Piko is the right place — <https://github.com/crimera/piko/issues>.
-  If the issue is specific to the 12.51 target added here, include that in the report.
+- **X Enhanced packaging, X `12.48–12.51` compatibility, or patch issues:** open an issue in this repository.
+- **Upstream base patch discussions:** [crimera/piko](https://github.com/crimera/piko/issues). If the issue relates to X Enhanced features or `12.48–12.51` targets, report it here in `mjyoke1111/x-enhanced`.
 
 ## Development workflow
 
@@ -15,7 +14,7 @@ Thanks for your interest in improving X Enhanced.
 3. Build and verify:
 
    ```bash
-   ./gradlew buildAndroid generatePatchesList
+   ./gradlew :extensions:newx:testDebugUnitTest :patches:test :patches:buildAndroid generatePatchesList
    java -jar morphe-cli.jar list-versions --patches patches/build/libs/patches-*.mpp -f com.twitter.android
    ```
 

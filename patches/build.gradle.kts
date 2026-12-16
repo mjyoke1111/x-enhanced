@@ -15,7 +15,7 @@ configurations.configureEach {
 patches {
     about {
         name = "X Enhanced"
-        description = "Morphe patches for X (Twitter), built on Piko"
+        description = "Stock-first Morphe patch bundle for X (Twitter) 12.48–12.51 — 79 modular patches: instant scroll-ahead translation, Post Filter v3, media downloads, Mount/Clone, and in-app updater."
         source = "https://github.com/mjyoke1111/x-enhanced.git"
         author = "mjyoke1111 and Piko contributors"
         contact = "https://github.com/mjyoke1111/x-enhanced/issues"
@@ -49,9 +49,6 @@ dependencies {
 tasks {
     processResources {
         from(rootProject.file("NOTICE"))
-        from(rootProject.file("extensions/instagram/src/main/java/app/morphe/extension/instagram/theme/mcu/LICENSE")) {
-            into("licenses/material-color-utilities")
-        }
     }
 
     matching { it.name == "check" || it.name == "buildAndroid" || it.name == "jar" }.configureEach {

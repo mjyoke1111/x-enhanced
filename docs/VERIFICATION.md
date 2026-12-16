@@ -1,5 +1,22 @@
 # Verification
 
+## v4.0.0 — Clean X Enhanced-only bundle (79 patches, Instagram & legacy Twitter removed — 2026-12-17)
+
+- **Summary of changes**:
+  - Removed leftover upstream **Instagram (`73` patches)** and **legacy pre-NewX Twitter (`77` patches)** patches, extensions, tests, resources, MobileConfig mappings, and issue templates while retaining `twitter/bringbacktwitter` and `values*/twitter-bring-back` for **NewX: Restore Twitter branding**.
+  - Updated `DisablePlayStoreUpdates.kt`, `CheckString.kt`, `patches/build.gradle.kts`, `crowdin.yml`, `crowdin_pull.yml`, `NOTICE`, `CREDITS.md`, `CONTRIBUTING.md`, `docs/BUILDING.md`, `docs/INSTALL.md`, and `.github/workflows/release.yml` for clean X Enhanced-only builds (`-50.0%` `.mpp` reduction from `13,905,663` bytes to **`6,955,874` bytes**).
+- **Verification (Colab `xe-strip-v4`, stopped cleanly after verification)**:
+  - `:extensions:newx:testDebugUnitTest`: **649 / 649 passed** (`78` classes, `0` failures, `0` errors, `0` skipped).
+  - `:extensions:shared:library:testDebugUnitTest`: **0 / 0** (`0` failures, `0` errors, `0` skipped).
+  - `:patches:test`: **152 / 152 passed** (`18` classes, `0` failures, `0` errors, `0` skipped).
+  - `:patches:checkStringResources`: **Verified `13,506` strings**, no issues found (`values/newx/strings.xml` = `1,094`, `shared` = `3`, `twitter-bring-back` = `782`).
+  - `:extensions:newx:lintRelease`, `:patches:animalsnifferMain`, `:patches:checkExtensionDescriptors` (**165** references validated against **5,256** classes / **33,539** methods in `3` `.mpe` files), `:patches:lintNewxResolvers`, `:patches:build`, `:patches:buildAndroid`, `:patches:generatePatchesList`: **BUILD SUCCESSFUL in 46s** (`79 / 79` NewX patches, `0` Twitter, `0` Instagram; `.mpp` = `6,955,874` bytes; `1,342` zip entries, `forbidden = []`).
+  - **Real Morphe Patcher (`validate = true`) against stock X `12.51.0-prod.01` (`stock-base.apk`) across all 4 modes**:
+    - `main`: **73 / 73 applied**, `failed = 0`, `21` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094`** ARSC strings, `updatePatchEnabled = true`, `translatorPatchEnabled = true`, `bakedUrl = false`, `readAllEntities = true`, `videoCalls = 4`, `nestedCalls = 1`, `nestedGet = true`, `appInit = 1`, `detailInitial = 2`, `detailLabel = 1` (`26s`).
+    - `clone-xenhanced`: **75 / 75 applied**, `failed = 0`, `21` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094`** ARSC strings, `updatePatchEnabled = true`, `translatorPatchEnabled = true`, `bakedUrl = true`, `readAllEntities = true`, `videoCalls = 4`, `nestedCalls = 1`, `nestedGet = true`, `appInit = 1`, `detailInitial = 2`, `detailLabel = 1` (`20s`).
+    - `alt` (`NewX: Restore Twitter branding` + `NewX: Clone`): **2 / 2 applied**, `failed = 0`, `5` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094`** ARSC strings (`7s`).
+    - `mount`: **72 / 72 applied**, `failed = 0`, `20` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094`** ARSC strings, `updatePatchEnabled = true`, `translatorPatchEnabled = true`, `bakedUrl = false`, `readAllEntities = true`, `videoCalls = 4`, `nestedCalls = 1`, `nestedGet = true`, `appInit = 1`, `detailInitial = 2`, `detailLabel = 1` (`18s`).
+
 ## v3.18.0 (synced from X Enhanced v4.1.0 — 2026-12-17)
 
 - **Bundle**: `patches-3.18.0.mpp` (`13,905,663` bytes), **227 patches total** (**79** NewX for `12.48.1–12.51.0-prod.01`, **77** legacy Twitter, **73** Instagram).

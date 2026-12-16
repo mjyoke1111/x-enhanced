@@ -1,12 +1,12 @@
-name: "⭐ Twitter feature"
-description: Request a Twitter/X feature.
-title: "feature(Twitter): "
-labels: ["enhancement", "twitter"]
+name: "⭐ X Enhanced feature"
+description: Request a feature for X Enhanced (NewX).
+title: "feature(X Enhanced): "
+labels: ["enhancement", "newx"]
 body:
   - type: markdown
     attributes:
       value: |
-        Feature requests are accepted only for Instagram and Twitter.
+        Feature requests are accepted for X Enhanced (X 12.48–12.51).
         Search open and closed issues before posting. Keep the title prefix unchanged.
 
   - type: textarea
@@ -32,5 +32,5 @@ body:
       options:
         - label: I searched open and closed issues; this is not a duplicate.
           required: true
-        - label: This request is for Twitter.
+        - label: This request is for X Enhanced (X 12.48–12.51).
           required: true
