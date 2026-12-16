@@ -39,10 +39,21 @@ public final class DynamicColorPalette {
 
     private static final String DYNAMIC_LIKE_SETTING = "newx.theme.dynamic_like";
     private static final String THEME_SETTING = "newx.theme.dark_style";
+    private static final String CUSTOM_ACCENT_SETTING = "newx.appearance.custom_accent_color";
     private static final String THEME_DEFAULT = "default";
     private static final String THEME_MATERIAL = "material";
     private static final String THEME_CONTRAST = "contrast";
     private static final String THEME_DIM = "dim";
+    private static final String THEME_AMOLED_BLACK = "amoled_black";
+    private static final String ACCENT_DEFAULT = "default";
+    private static final String ACCENT_TWITTER_BLUE = "twitter_blue";
+    private static final String ACCENT_EMERALD = "emerald";
+    private static final String ACCENT_AMBER = "amber";
+    private static final String ACCENT_CRIMSON = "crimson";
+    private static final String ACCENT_VIOLET = "violet";
+    private static final String ACCENT_ORANGE = "orange";
+    private static final float[] CUSTOM_ACCENT_LIGHT_TINTS = {0.92f, 0.84f, 0.72f, 0.54f, 0.34f, 0.16f};
+    private static final float[] CUSTOM_ACCENT_DARK_SHADES = {0.14f, 0.28f, 0.42f, 0.58f, 0.76f, 0.88f};
     /** Framework equivalents of the 13-step ramp, indexed by NewX tone (primary100 .. primary0). */
     private static final String[] ACCENT_FRAMEWORK_NAMES = {
             "system_accent1_0", "system_accent1_10", "system_accent1_50", "system_accent1_100",
@@ -106,7 +117,44 @@ public final class DynamicColorPalette {
     }
 
     public static boolean isEnabled() {
-        return isSupported() && !useDimTheme() && !useDefaultTheme();
+        return isSupported()
+                && !useDimTheme()
+                && !useDefaultTheme()
+                && !useAmoledBlackTheme();
+    }
+
+    /** True when either a static custom accent or Material You dynamic accent should rewrite tones. */
+    public static boolean isAccentOverrideEnabled() {
+        return hasCustomAccent() || isEnabled();
+    }
+
+    /** Whether a non-default custom accent color preset is active. */
+    public static boolean hasCustomAccent() {
+        return customAccentArgb() != 0;
+    }
+
+    /** Returns the configured custom accent ARGB color, or {@code 0} when using the default accent. */
+    public static int customAccentArgb() {
+        try {
+            return customAccentArgbFor(
+                    SettingsRegistry.getStringOrDefault(CUSTOM_ACCENT_SETTING, ACCENT_DEFAULT)
+            );
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
+    }
+
+    static int customAccentArgbFor(String accentId) {
+        if (accentId == null) return 0;
+        return switch (accentId) {
+            case ACCENT_TWITTER_BLUE -> 0xFF1D9BF0;
+            case ACCENT_EMERALD -> 0xFF00BA7C;
+            case ACCENT_AMBER -> 0xFFFFAD1F;
+            case ACCENT_CRIMSON -> 0xFFF91880;
+            case ACCENT_VIOLET -> 0xFF7856FF;
+            case ACCENT_ORANGE -> 0xFFF45D22;
+            default -> 0;
+        };
     }
 
     /** Whether the theme chooser selected Material You system surfaces. */
@@ -117,6 +165,11 @@ public final class DynamicColorPalette {
     /** Whether the theme chooser selected the classic static Dim theme. */
     public static boolean useDimTheme() {
         return THEME_DIM.equals(themeStyle());
+    }
+
+    /** Whether the theme chooser selected the static AMOLED Pure Black theme (API 29+). */
+    public static boolean useAmoledBlackTheme() {
+        return THEME_AMOLED_BLACK.equals(themeStyle());
     }
 
     /** Whether the theme chooser selected the unmodified original NewX colors. */
@@ -138,6 +191,7 @@ public final class DynamicColorPalette {
         if (THEME_DEFAULT.equals(style)) return THEME_DEFAULT;
         if (THEME_MATERIAL.equals(style)) return THEME_MATERIAL;
         if (THEME_DIM.equals(style)) return THEME_DIM;
+        if (THEME_AMOLED_BLACK.equals(style)) return THEME_AMOLED_BLACK;
         return THEME_CONTRAST;
     }
 
@@ -332,9 +386,11 @@ public final class DynamicColorPalette {
         return inlineActionVariantTint(originalColor);
     }
 
-    /** Uses Material 3 primary for selected action icons. */
+    /** Uses custom accent or Material 3 primary for selected action icons. */
     public static long inlineActionActiveTint(long originalColor) {
         if (!isLikeThemingEnabled()) return originalColor;
+        int customAccent = customAccentArgb();
+        if (customAccent != 0) return pack(customAccent);
         return dynamicColor(isDarkTheme(), LIGHT_PRIMARY, DARK_PRIMARY);
     }
 
@@ -420,9 +476,15 @@ public final class DynamicColorPalette {
         return accentTone(12, originalColor, enabled);
     }
 
-    /** Replaces NewX's 13-step blue ramp while retaining its original pre-Android-12 value. */
+    /** Replaces NewX's 13-step blue ramp using either the custom accent preset or Material You. */
     private static long accentTone(int tone, long originalColor, boolean enabled) {
         if (!enabled) return originalColor;
+
+        int customAccent = customAccentArgb();
+        if (customAccent != 0) {
+            return pack(customAccentToneArgb(customAccent, tone));
+        }
+        if (!isEnabled()) return originalColor;
 
         String resourceName = switch (tone) {
             case 0 -> "material_dynamic_primary100";
@@ -445,9 +507,40 @@ public final class DynamicColorPalette {
         return pack(requiredColor(resourceName, ACCENT_FRAMEWORK_NAMES[tone]));
     }
 
+    /** Synthesizes the 13-step tone ramp (0 = lightest, 6 = base, 12 = darkest) for a custom accent. */
+    static int customAccentToneArgb(int baseArgb, int tone) {
+        if (tone < 0 || tone > 12) {
+            throw new IllegalArgumentException("Unknown NewX custom accent tone: " + tone);
+        }
+        if (tone == 6) return baseArgb;
+        if (tone < 6) {
+            return blendRgb(baseArgb, 0xFFFFFFFF, CUSTOM_ACCENT_LIGHT_TINTS[tone]);
+        }
+        return blendRgb(baseArgb, 0xFF000000, CUSTOM_ACCENT_DARK_SHADES[tone - 7]);
+    }
+
+    private static int blendRgb(int baseArgb, int targetArgb, float ratio) {
+        float inverse = 1f - ratio;
+        int r = Math.round(((baseArgb >> 16) & 0xFF) * inverse + ((targetArgb >> 16) & 0xFF) * ratio);
+        int g = Math.round(((baseArgb >> 8) & 0xFF) * inverse + ((targetArgb >> 8) & 0xFF) * ratio);
+        int b = Math.round((baseArgb & 0xFF) * inverse + (targetArgb & 0xFF) * ratio);
+        return 0xFF000000 | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
+    }
+
+    private static int contrastingOnColor(int argb) {
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        int luminance = 299 * r + 587 * g + 114 * b;
+        return luminance > 127500 ? 0xFF000000 : 0xFFFFFFFF;
+    }
+
     private static long paletteColor(int token, boolean dark) {
+        int customAccent = customAccentArgb();
         return switch (token) {
-            case PRIMARY, LINK -> dynamicColor(dark, LIGHT_PRIMARY, DARK_PRIMARY);
+            case PRIMARY, LINK -> customAccent != 0
+                    ? pack(customAccent)
+                    : dynamicColor(dark, LIGHT_PRIMARY, DARK_PRIMARY);
             case PRIMARY_TEXT -> dynamicColor(dark, LIGHT_ON_SURFACE, DARK_ON_SURFACE);
             case SECONDARY_TEXT, TERTIARY ->
                     dynamicColor(dark, LIGHT_ON_SURFACE_VARIANT, DARK_ON_SURFACE_VARIANT);
@@ -457,7 +550,9 @@ public final class DynamicColorPalette {
                     LIGHT_SURFACE_CONTAINER_HIGH,
                     DARK_SURFACE_CONTAINER_HIGH
             );
-            case ON_PRIMARY -> dynamicColor(dark, LIGHT_ON_PRIMARY, DARK_ON_PRIMARY);
+            case ON_PRIMARY -> customAccent != 0
+                    ? pack(contrastingOnColor(customAccent))
+                    : dynamicColor(dark, LIGHT_ON_PRIMARY, DARK_ON_PRIMARY);
             case DIVIDER, BORDER -> dynamicColor(dark, LIGHT_OUTLINE_VARIANT, DARK_OUTLINE_VARIANT);
             // Surfaces on the dark paths come from the dark style chooser; only the light palette
             // reads the Material You surface roles here.
@@ -469,7 +564,9 @@ public final class DynamicColorPalette {
             );
             case HIGHLIGHT_BACKGROUND ->
                     dynamicColor(dark, LIGHT_SURFACE_CONTAINER_HIGH, DARK_SURFACE_CONTAINER_HIGH);
-            case UNREAD -> dynamicColor(dark, LIGHT_PRIMARY_CONTAINER, DARK_PRIMARY_CONTAINER);
+            case UNREAD -> customAccent != 0
+                    ? pack(blendRgb(dark ? 0xFF000000 : 0xFFFFFFFF, customAccent, dark ? 0.30f : 0.16f))
+                    : dynamicColor(dark, LIGHT_PRIMARY_CONTAINER, DARK_PRIMARY_CONTAINER);
             case GLASS_BORDER -> dynamicColor(dark, LIGHT_OUTLINE, DARK_OUTLINE);
             case GLASS_BACKGROUND -> colorWithAlpha(
                     dark ? DARK_SURFACE : LIGHT_SURFACE,
@@ -483,7 +580,8 @@ public final class DynamicColorPalette {
     }
 
     private static boolean isLikeThemingEnabled() {
-        return isEnabled() && SettingsRegistry.getBooleanOrDefault(DYNAMIC_LIKE_SETTING, false);
+        return (isEnabled() || hasCustomAccent())
+                && SettingsRegistry.getBooleanOrDefault(DYNAMIC_LIKE_SETTING, false);
     }
 
     private static long dynamicColor(boolean dark, String lightName, String darkName) {
@@ -513,11 +611,11 @@ public final class DynamicColorPalette {
     }
 
     /**
-     * Guards the dynamic palette entry points. The static Dim and Default themes keep the
-     * native palette, so reaching them means the injected guard failed closed.
+     * Guards the dynamic palette entry points. The static Dim, AMOLED Pure Black, and Default
+     * themes keep the native palette, so reaching them means the injected guard failed closed.
      */
     private static void requireDynamicTheme() {
-        if (!useDimTheme() && !useDefaultTheme()) return;
+        if (!useDimTheme() && !useDefaultTheme() && !useAmoledBlackTheme()) return;
         throw new IllegalStateException("NewX dynamic palette requires a dynamic theme");
     }
 

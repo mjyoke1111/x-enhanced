@@ -47,6 +47,21 @@ public final class TimelineTabFilterTest {
         assertSame(tabs, TimelineTabFilter.filter(tabs, "unexpected"));
     }
 
+    @Test
+    public void filteringPreservesConcreteArrayComponentType() {
+        FakeTab[] tabs = new FakeTab[]{
+                new FakeTab("ForYou"),
+                new FakeTab("Following"),
+        };
+
+        Object filtered = TimelineTabFilter.filter(tabs, "hide_for_you");
+
+        org.junit.Assert.assertTrue(filtered instanceof FakeTab[]);
+        FakeTab[] typed = (FakeTab[]) filtered;
+        org.junit.Assert.assertEquals(1, typed.length);
+        assertSame(tabs[1], typed[0]);
+    }
+
     private static Object[] tabs() {
         return new Object[]{
                 new FakeTab("ForYou"),

@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.content.Context;
 import android.widget.LinearLayout;
 
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
 import app.morphe.extension.crimera.sheet.BottomSheetView;
 import app.morphe.extension.crimera.sheet.IconView;
 import app.morphe.extension.crimera.sheet.ListItem;
@@ -35,7 +39,8 @@ public final class ResolutionChooserDialog {
             OnResolutionSelectedListener listener
     ) {
         if (context == null || item == null || listener == null) return;
-        if (item.resolutionOptions.size() <= 1) {
+        boolean offerAudioExtract = canExtractAudio(item);
+        if (item.resolutionOptions.size() <= 1 && !offerAudioExtract) {
             listener.onResolutionSelected(item);
             return;
         }
@@ -56,7 +61,10 @@ public final class ResolutionChooserDialog {
         LinearLayout listContainer = new LinearLayout(current);
         listContainer.setOrientation(LinearLayout.VERTICAL);
 
-        for (InlineDownloadButton.DownloadItem option : item.resolutionOptions) {
+        List<InlineDownloadButton.DownloadItem> options = item.resolutionOptions.isEmpty()
+                ? Collections.singletonList(item)
+                : item.resolutionOptions;
+        for (InlineDownloadButton.DownloadItem option : options) {
             ListItem row = new ListItem(current, themeSettings);
             row.setTitle(option.label);
             row.setSubtitle(option.detail != null ? option.detail : option.resolution);
@@ -73,9 +81,47 @@ public final class ResolutionChooserDialog {
             listContainer.addView(row);
         }
 
+        if (offerAudioExtract) {
+            InlineDownloadButton.DownloadItem bestSource = options.get(0);
+            InlineDownloadButton.DownloadItem audioOption = new InlineDownloadButton.DownloadItem(
+                    bestSource.url,
+                    "m4a",
+                    "audio/mp4",
+                    "Extract audio (.m4a)",
+                    item.thumbnailUrl,
+                    item.thumbnailCacheUrl,
+                    null,
+                    "Audio only \u00b7 M4A",
+                    null,
+                    Collections.emptyList()
+            );
+            ListItem audioRow = new ListItem(current, themeSettings);
+            audioRow.setTitle(audioOption.label);
+            audioRow.setSubtitle(audioOption.detail);
+            audioRow.setLeadingIcon(
+                    IconView.IconType.DOWNLOAD,
+                    themeSettings.primaryAccent(current),
+                    themeSettings.surfaceVariant(current)
+            );
+            audioRow.setOnClickListener(ignored -> {
+                NewXLogger.printInfo(() -> LOG_PREFIX + "selected audio extraction (.m4a)");
+                dialog.dismiss();
+                listener.onResolutionSelected(audioOption);
+            });
+            listContainer.addView(audioRow);
+        }
+
         dialog.setScrollableBodyView(listContainer);
         dialog.show();
-        NewXLogger.printInfo(() -> LOG_PREFIX + "shown options=" + item.resolutionOptions.size());
+        NewXLogger.printInfo(() -> LOG_PREFIX + "shown options=" + options.size()
+                + " audioExtract=" + offerAudioExtract);
+    }
+
+    static boolean canExtractAudio(InlineDownloadButton.DownloadItem item) {
+        if (item == null || item.mimeType == null) return false;
+        if (!item.mimeType.startsWith("video/")) return false;
+        if (item.label != null && item.label.toLowerCase(Locale.ROOT).contains("gif")) return false;
+        return !DownloadRemuxer.isGifSourceUrl(item.url);
     }
 
     private static String subtitleFor(
@@ -93,12 +139,16 @@ public final class ResolutionChooserDialog {
         return builder.length() == 0 ? null : builder.toString();
     }
 
-    private static boolean isImage(InlineDownloadButton.DownloadItem item) {
-        return item.mimeType != null && item.mimeType.startsWith("image/");
+    static boolean isImage(InlineDownloadButton.DownloadItem item) {
+        return item != null
+                && item.mimeType != null
+                && item.mimeType.startsWith("image/")
+                && !item.mimeType.equalsIgnoreCase("image/gif");
     }
 
     private static IconView.IconType resolveIconType(InlineDownloadButton.DownloadItem item) {
-        if (item.label != null && item.label.toLowerCase().contains("gif")) {
+        if ((item.mimeType != null && item.mimeType.equalsIgnoreCase("image/gif"))
+                || (item.label != null && item.label.toLowerCase(Locale.ROOT).contains("gif"))) {
             return IconView.IconType.GIF;
         }
         return isImage(item) ? IconView.IconType.IMAGE : IconView.IconType.VIDEO;

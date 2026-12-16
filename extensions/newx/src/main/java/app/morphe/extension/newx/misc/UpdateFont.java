@@ -9,7 +9,7 @@ package app.morphe.extension.newx.misc;
 import static app.morphe.extension.shared.StringRef.str;
 
 import android.app.Activity;
-import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
@@ -51,27 +51,52 @@ public class UpdateFont {
 
     private static volatile Typeface textTypeface;
     private static volatile Typeface emojiTypeface;
-    private static final Context context;
+    @Nullable private static final Context context;
     private static final boolean isCustomFontEnabled;
     private static final boolean isSystemFontEnabled;
     private static final boolean isCustomEmojiFontEnabled;
 
     static {
-        context = app.morphe.extension.shared.Utils.getContext();
-        isCustomFontEnabled = SettingsRegistry.getBooleanOrDefault("newx.content.custom_font.enabled", false);
-        isSystemFontEnabled = SettingsRegistry.getBooleanOrDefault("newx.content.system_font.enabled", false);
-        isCustomEmojiFontEnabled = SettingsRegistry.getBooleanOrDefault("newx.content.custom_emoji_font.enabled", false);
+        Context appContext = null;
+        boolean customFont = false;
+        boolean systemFont = false;
+        boolean customEmojiFont = false;
+        try {
+            appContext = app.morphe.extension.shared.Utils.getContext();
+            customFont = SettingsRegistry.getBooleanOrDefault("newx.content.custom_font.enabled", false);
+            systemFont = SettingsRegistry.getBooleanOrDefault("newx.content.system_font.enabled", false);
+            customEmojiFont = SettingsRegistry.getBooleanOrDefault("newx.content.custom_emoji_font.enabled", false);
+        } catch (Throwable ignored) {
+            // Pure-JVM unit tests may load UpdateFont without an Android context.
+        }
+        context = appContext;
+        isCustomFontEnabled = customFont;
+        isSystemFontEnabled = systemFont;
+        isCustomEmojiFontEnabled = customEmojiFont;
 
-        if (isCustomFontEnabled) {
+        if (isCustomFontEnabled && context != null) {
             loadFont(FONT_FILE_NAME, false);
         }
-        if (isCustomEmojiFontEnabled) {
+        if (isCustomEmojiFontEnabled && context != null) {
             loadFont(EMOJI_FONT_FILE_NAME, true);
         }
     }
 
+    @Nullable
+    private static Context resolveContext(@Nullable Context preferred) {
+        if (preferred != null) return preferred;
+        if (context != null) return context;
+        try {
+            return Utils.getContext();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static void loadFont(String fontName, boolean isEmojiFont) {
-        File fontFile = new File(context.getFilesDir(), fontName);
+        Context ctx = resolveContext(null);
+        if (ctx == null) return;
+        File fontFile = new File(ctx.getFilesDir(), fontName);
         if (!fontFile.exists()) {
             NewXLogger.logger("Font not found: " + fontFile.getAbsolutePath());
         } else {
@@ -86,21 +111,38 @@ public class UpdateFont {
     }
 
     public static void deleteFont(boolean isEmojiFont) {
+        deleteFont(null, isEmojiFont);
+    }
+
+    private static boolean deleteFont(@Nullable Context preferredContext, boolean isEmojiFont) {
+        Context ctx = resolveContext(preferredContext);
+        if (ctx == null) {
+            PikoUtils.toast(str("piko_newx_font_delete_failed"));
+            return false;
+        }
         String filename = isEmojiFont ? EMOJI_FONT_FILE_NAME : FONT_FILE_NAME;
-        File fontFile = new File(context.getFilesDir(), filename);
+        File fontFile = new File(ctx.getFilesDir(), filename);
         if (fontFile.exists()) {
             if (fontFile.delete()) {
+                if (isEmojiFont) {
+                    emojiTypeface = null;
+                } else {
+                    textTypeface = null;
+                }
                 PikoUtils.toast(str("piko_newx_font_deleted"));
+                return true;
             } else {
                 PikoUtils.toast(str("piko_newx_font_delete_failed"));
+                return false;
             }
         } else {
             PikoUtils.toast(str("piko_newx_font_not_found"));
+            return false;
         }
     }
 
-    public static void applyTypeface(Paint paint, Typeface typeface) {
-        paint.setTypeface(processTypeface(typeface));
+    public static Typeface applyTypeface(Paint paint, Typeface typeface) {
+        return paint.setTypeface(processTypeface(typeface));
     }
 
     public static void applyEmojiTypeface(Paint paint, Typeface typeface) {
@@ -145,7 +187,7 @@ public class UpdateFont {
         return result == null ? value : result;
     }
 
-    private static int findEmojiEnd(CharSequence text, int start) {
+    static int findEmojiEnd(CharSequence text, int start) {
         int codePoint = Character.codePointAt(text, start);
         int end = start + Character.charCount(codePoint);
         if (!isEmojiStart(text, codePoint, end)) return start;
@@ -160,19 +202,90 @@ public class UpdateFont {
             int joinedStart = end + 1;
             if (joinedStart >= text.length()) break;
             int joinedCodePoint = Character.codePointAt(text, joinedStart);
-            if (!UCharacter.hasBinaryProperty(joinedCodePoint, UProperty.EMOJI)) break;
+            if (!hasEmojiProperty(joinedCodePoint)) break;
             end = joinedStart + Character.charCount(joinedCodePoint);
             end = consumeEmojiSuffix(text, end);
         }
         return end;
     }
 
-    private static boolean isEmojiStart(CharSequence text, int codePoint, int nextIndex) {
-        if (UCharacter.hasBinaryProperty(codePoint, UProperty.EMOJI_PRESENTATION)) return true;
-        if (!UCharacter.hasBinaryProperty(codePoint, UProperty.EMOJI)) return false;
+    static boolean isEmojiStart(CharSequence text, int codePoint, int nextIndex) {
+        if (hasEmojiPresentation(codePoint)) return true;
+        if (!hasEmojiProperty(codePoint)) return false;
         if (nextIndex >= text.length()) return false;
         int next = Character.codePointAt(text, nextIndex);
-        return next == 0xFE0F || next == 0x20E3;
+        if (next == 0xFE0F || next == 0x20E3) return true;
+        if (isRegionalIndicator(codePoint) && isRegionalIndicator(next)) return true;
+        return isSkinToneModifier(next) && isEmojiModifierBase(codePoint);
+    }
+
+    static boolean isSkinToneModifier(int codePoint) {
+        return codePoint >= 0x1F3FB && codePoint <= 0x1F3FF;
+    }
+
+    private static boolean hasEmojiPresentation(int codePoint) {
+        try {
+            return UCharacter.hasBinaryProperty(codePoint, UProperty.EMOJI_PRESENTATION);
+        } catch (RuntimeException | LinkageError ignored) {
+            return isFallbackEmojiPresentation(codePoint);
+        }
+    }
+
+    private static boolean hasEmojiProperty(int codePoint) {
+        try {
+            return UCharacter.hasBinaryProperty(codePoint, UProperty.EMOJI);
+        } catch (RuntimeException | LinkageError ignored) {
+            return isFallbackEmojiPresentation(codePoint)
+                    || isFallbackTextDefaultEmojiModifierBase(codePoint)
+                    || isRegionalIndicator(codePoint)
+                    || (codePoint >= 0x2300 && codePoint <= 0x27BF)
+                    || (codePoint >= 0x1F000 && codePoint <= 0x1FAFF)
+                    || (codePoint >= '0' && codePoint <= '9')
+                    || codePoint == '#'
+                    || codePoint == '*';
+        }
+    }
+
+    private static boolean isEmojiModifierBase(int codePoint) {
+        try {
+            return UCharacter.hasBinaryProperty(codePoint, UProperty.EMOJI_MODIFIER_BASE);
+        } catch (RuntimeException | LinkageError ignored) {
+            return isFallbackTextDefaultEmojiModifierBase(codePoint)
+                    || codePoint == 0x270A
+                    || codePoint == 0x270B
+                    || (codePoint >= 0x1F385 && codePoint <= 0x1F3C4)
+                    || (codePoint >= 0x1F442 && codePoint <= 0x1F487)
+                    || codePoint == 0x1F4AA
+                    || (codePoint >= 0x1F595 && codePoint <= 0x1F596)
+                    || (codePoint >= 0x1F645 && codePoint <= 0x1F64F)
+                    || (codePoint >= 0x1F90C && codePoint <= 0x1F9FF)
+                    || (codePoint >= 0x1FAF0 && codePoint <= 0x1FAF8);
+        }
+    }
+
+    private static boolean isFallbackTextDefaultEmojiModifierBase(int codePoint) {
+        return codePoint == 0x261D
+                || codePoint == 0x26F9
+                || codePoint == 0x270C
+                || codePoint == 0x270D
+                || codePoint == 0x1F3CB
+                || codePoint == 0x1F3CC
+                || codePoint == 0x1F574
+                || codePoint == 0x1F575
+                || codePoint == 0x1F590;
+    }
+
+    private static boolean isFallbackEmojiPresentation(int codePoint) {
+        if (isFallbackTextDefaultEmojiModifierBase(codePoint)) return false;
+        if (codePoint == 0x270A || codePoint == 0x270B) return true;
+        if (codePoint >= 0x1F3FB && codePoint <= 0x1F3FF) return true;
+        if (codePoint >= 0x1F300 && codePoint <= 0x1F5FF) {
+            return codePoint != 0x1F3CB && codePoint != 0x1F3CC
+                    && codePoint != 0x1F574 && codePoint != 0x1F575 && codePoint != 0x1F590;
+        }
+        return (codePoint >= 0x1F600 && codePoint <= 0x1F64F)
+                || (codePoint >= 0x1F680 && codePoint <= 0x1F6FF)
+                || (codePoint >= 0x1F900 && codePoint <= 0x1FAFF);
     }
 
     private static int consumeEmojiSuffix(CharSequence text, int start) {
@@ -315,14 +428,18 @@ public class UpdateFont {
     public static final class DeleteFontAction implements SettingsActionHandler {
         @Override
         public void run(Activity activity) {
-            deleteFont(false);
+            if (deleteFont(activity, false) && activity != null) {
+                promptForRestart(activity);
+            }
         }
     }
 
     public static final class DeleteEmojiFontAction implements SettingsActionHandler {
         @Override
         public void run(Activity activity) {
-            deleteFont(true);
+            if (deleteFont(activity, true) && activity != null) {
+                promptForRestart(activity);
+            }
         }
     }
 
@@ -332,10 +449,15 @@ public class UpdateFont {
         intent.setType("*/*");
         String[] mimeTypes = {"font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-otf", "application/octet-stream"};
         intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
-        activity.startActivityForResult(
-                intent,
-                isEmojiFont ? PICK_EMOJI_FONT_REQUEST_CODE : PICK_FONT_REQUEST_CODE
-        );
+        try {
+            activity.startActivityForResult(
+                    intent,
+                    isEmojiFont ? PICK_EMOJI_FONT_REQUEST_CODE : PICK_FONT_REQUEST_CODE
+            );
+        } catch (ActivityNotFoundException exception) {
+            NewXLogger.printException(() -> "No document picker available for custom font", exception);
+            PikoUtils.toast(str("piko_newx_font_picker_unavailable"));
+        }
     }
 
     public static boolean handleActivityResult(
@@ -386,18 +508,38 @@ public class UpdateFont {
 
     private static boolean copyFont(Context ctx, Uri uri, boolean isEmojiFont) {
         String filename = isEmojiFont ? EMOJI_FONT_FILE_NAME : FONT_FILE_NAME;
-        File outFile = new File(ctx.getFilesDir(), filename);
-        try (InputStream inputStream = ctx.getContentResolver().openInputStream(uri);
-             OutputStream outputStream = new FileOutputStream(outFile)) {
+        File filesDir = ctx.getFilesDir();
+        File outFile = new File(filesDir, filename);
+        File tmpFile = new File(filesDir, filename + ".tmp");
+        try (InputStream inputStream = ctx.getContentResolver().openInputStream(uri)) {
             if (inputStream == null) return false;
-            byte[] buffer = new byte[4096];
-            int length;
-            while ((length = inputStream.read(buffer)) > 0) {
-                outputStream.write(buffer, 0, length);
+            try (OutputStream outputStream = new FileOutputStream(tmpFile, false)) {
+                byte[] buffer = new byte[4096];
+                int length;
+                while ((length = inputStream.read(buffer)) > 0) {
+                    outputStream.write(buffer, 0, length);
+                }
+                outputStream.flush();
+            }
+            // Validate the staged font before touching any previously working font file.
+            Typeface validated = Typeface.createFromFile(tmpFile);
+            if (validated == null) {
+                tmpFile.delete();
+                return false;
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.delete();
+                return false;
+            }
+            if (isEmojiFont) {
+                emojiTypeface = validated;
+            } else {
+                textTypeface = createTypeface(outFile, false);
             }
             return true;
         } catch (Exception e) {
             NewXLogger.logger(e);
+            tmpFile.delete();
         }
         return false;
     }

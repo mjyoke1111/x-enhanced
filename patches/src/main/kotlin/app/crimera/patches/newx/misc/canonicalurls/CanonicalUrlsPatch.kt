@@ -60,6 +60,8 @@ private const val CANONICAL_URL_RESOLVER =
     "Lapp/morphe/extension/newx/misc/CanonicalUrlResolver;"
 private const val CANONICAL_URL_RESOLVE_METHOD =
     "$CANONICAL_URL_RESOLVER->resolve(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"
+private const val CANONICAL_URL_IS_USABLE_METHOD =
+    "$CANONICAL_URL_RESOLVER->isUsableUrl(Ljava/lang/String;)Z"
 private const val SETTINGS_GET_BOOLEAN_DESCRIPTOR =
     "$SETTINGS_REGISTRY_DESCRIPTOR->getBooleanOrDefault(Ljava/lang/String;)Z"
 private const val POST_URL_FIELD_FILTER_INDEX = 3
@@ -143,9 +145,9 @@ val newXCanonicalUrlsPatch =
         val useCanonicalUrls =
             newXToggle(
                 id = "newx.content.use_canonical_urls",
-                category = Categories.CONTENT,
+                category = Categories.LINKS,
                 strings = settingStrings("piko_newx_canonical_urls"),
-                order = 400,
+                order = 530,
                 defaultValue = true,
             )
 
@@ -660,12 +662,26 @@ private fun replaceUrlEntityFieldRead(
         relocateBranchTargets = true,
     ) {
         val settingRegister = scratchRegister(RegisterLimit.BYTE)
+        val sameRegister = fieldRead.registerA == fieldRead.registerB
+        val receiverBackup = if (sameRegister) scratchRegister(RegisterLimit.BYTE) else -1
         constString(settingRegister, setting.id)
         invokeStatic(methodReference(SETTINGS_GET_BOOLEAN_DESCRIPTOR), settingRegister)
         moveResult(settingRegister, "Z")
         ifEqz(settingRegister, Target.Original)
+        if (sameRegister) {
+            move(receiverBackup, fieldRead.registerB, OBJECT_DESCRIPTOR)
+        }
         iget(fieldRead.registerA, fieldRead.registerB, replacement)
-        goto(Target.AfterOriginal(1))
+        invokeStatic(methodReference(CANONICAL_URL_IS_USABLE_METHOD), fieldRead.registerA)
+        moveResult(settingRegister, "Z")
+        if (sameRegister) {
+            ifNez(settingRegister, Target.AfterOriginal(1))
+            move(fieldRead.registerB, receiverBackup, OBJECT_DESCRIPTOR)
+            goto(Target.Original)
+        } else {
+            ifEqz(settingRegister, Target.Original)
+            goto(Target.AfterOriginal(1))
+        }
     }
 }
 
@@ -707,7 +723,9 @@ private fun patchExtractedUrlPicker(
         relocateBranchTargets = false,
     ) {
         ifEqz(settingRead.register, Target.Original)
-        ifEqz(expandedRegister, Target.Original)
+        invokeStatic(methodReference(CANONICAL_URL_IS_USABLE_METHOD), expandedRegister)
+        moveResult(settingRead.register, "Z")
+        ifEqz(settingRead.register, Target.Original)
         returnObject(expandedRegister)
     }
 }
@@ -743,7 +761,9 @@ private fun patchInlinedUrlPickerSite(
         relocateBranchTargets = false,
     ) {
         ifEqz(settingRead.register, Target.Original)
-        ifEqz(site.expandedRegister, Target.Original)
+        invokeStatic(methodReference(CANONICAL_URL_IS_USABLE_METHOD), site.expandedRegister)
+        moveResult(settingRead.register, "Z")
+        ifEqz(settingRead.register, Target.Original)
         move(site.selectedRegister, site.expandedRegister, OBJECT_DESCRIPTOR)
         goto(Target.AfterOriginal(continuationOffset))
     }

@@ -84,6 +84,9 @@ public final class ForYouTopicFilterFragment extends CustomScreenFragment {
     }
 
     private void refreshTopics() {
+        if (!isAdded()) return;
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (topicsContainer == null || masterSwitch == null) return;
 
         boolean enabled = ForYouTopicFilter.shared().enabled.get();
@@ -96,9 +99,9 @@ public final class ForYouTopicFilterFragment extends CustomScreenFragment {
         topicsContainer.removeAllViews();
         List<ForYouTopicFilter.Topic> topics = ForYouTopicFilter.topicOptions();
         if (topics.isEmpty()) {
-            TextView empty = SettingsUi.summaryText(requireContext());
+            TextView empty = SettingsUi.summaryText(activity);
             empty.setText(StringRef.str("piko_newx_topic_filtering_empty"));
-            int padding = Theme.dpToPx(requireContext(), 24f);
+            int padding = Theme.dpToPx(activity, 24f);
             empty.setPadding(padding, padding, padding, padding);
             topicsContainer.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             topicsContainer.setAlpha(1f);
@@ -110,7 +113,7 @@ public final class ForYouTopicFilterFragment extends CustomScreenFragment {
         );
         for (ForYouTopicFilter.Topic topic : topics) {
             SettingsUi.SwitchRow row = SettingsUi.switchRow(
-                    requireContext(),
+                    activity,
                     topic.getName(),
                     null,
                     selected.contains(topic.getId())
@@ -124,6 +127,7 @@ public final class ForYouTopicFilterFragment extends CustomScreenFragment {
 
     private void setFilteringEnabled(boolean enabled) {
         ForYouTopicFilter.shared().enabled.save(enabled);
+        TimelineRefreshGate.markForYouFilterRefresh();
         refreshTopics();
     }
 
@@ -138,6 +142,7 @@ public final class ForYouTopicFilterFragment extends CustomScreenFragment {
             topicIds.remove(topicId);
         }
         ForYouTopicFilter.shared().selectedTopicIds.save(String.join(",", topicIds));
+        TimelineRefreshGate.markForYouFilterRefresh();
     }
 
     private Context requireContext() {

@@ -62,8 +62,8 @@ public final class NewXLogger {
             } catch (RuntimeException ignored) {
             }
         }
-        // The settings registry is loaded lazily; the patch's opt-in is the safe fallback.
-        boolean enabled = SettingsRegistry.getBooleanOrDefault(SERVER_LOGGING_SETTING_ID, true);
+        // The settings registry is loaded lazily; default off unless the user enables server logging.
+        boolean enabled = SettingsRegistry.getBooleanOrDefault(SERVER_LOGGING_SETTING_ID, false);
         Setting<?> resolved = SettingsRegistry.settingOrNull(SERVER_LOGGING_SETTING_ID);
         if (resolved instanceof BooleanSetting) cachedServerLoggingSetting = resolved;
         return enabled;
@@ -114,6 +114,11 @@ public final class NewXLogger {
     }
 
     static List<String> snapshotServerLogs() {
+        return LOGGER.snapshotCaptured();
+    }
+
+    /** Public accessor for sanitized bug report export across extension packages. */
+    public static List<String> snapshotCapturedLogs() {
         return LOGGER.snapshotCaptured();
     }
 

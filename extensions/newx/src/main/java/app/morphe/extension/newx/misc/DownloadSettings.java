@@ -17,11 +17,22 @@ final class DownloadSettings {
     static final String VIDEOS_DISPLAY_PATH = "newx.content.inline_download.videos_display_path";
     static final String FILENAME_TEMPLATE = "newx.content.inline_download.filename_template";
     static final String CONFLICT_POLICY = "newx.content.inline_download_conflict";
+    static final String GIF_FORMAT = "newx.content.inline_download.gif_format";
+    static final String GIF_QUALITY = "newx.content.inline_download.gif_quality";
+    static final String AUTHOR_SUBFOLDER = "newx.content.inline_download.author_subfolder";
+    static final String EXTERNAL_DOWNLOADER_PACKAGE =
+            "newx.content.inline_download.external_downloader_package";
     static final String REDIRECT_NATIVE_DOWNLOADS = "newx.content.inline_download.redirect_native";
 
     static final String CONFLICT_OVERWRITE = "overwrite";
     static final String CONFLICT_RENAME = "rename";
     static final String CONFLICT_SKIP = "skip";
+    static final String GIF_FORMAT_MP4 = "mp4";
+    static final String GIF_FORMAT_GIF = "gif";
+    static final String GIF_FORMAT_WEBP = "webp";
+    static final String GIF_QUALITY_COMPACT = "compact";
+    static final String GIF_QUALITY_BALANCED = "balanced";
+    static final String GIF_QUALITY_HIGH = "high";
 
     private DownloadSettings() {
     }
@@ -32,7 +43,11 @@ final class DownloadSettings {
      */
     private static void ensureLoaded() {
         if (SettingsRegistry.isLoaded()) return;
-        SettingsRegistry.load();
+        try {
+            SettingsRegistry.load();
+        } catch (RuntimeException ignored) {
+            // Pure-JVM unit tests populate SettingsRegistry directly without an Android Context.
+        }
     }
 
     static String imagesTreeUri() {
@@ -68,6 +83,34 @@ final class DownloadSettings {
     static boolean redirectNativeDownloads() {
         ensureLoaded();
         return SettingsRegistry.getBooleanOrDefault(REDIRECT_NATIVE_DOWNLOADS, true);
+    }
+
+    static String gifFormat() {
+        ensureLoaded();
+        return SettingsRegistry.getStringOrDefault(GIF_FORMAT, GIF_FORMAT_MP4);
+    }
+
+    static boolean exportGifAsAnimatedGif() {
+        return GIF_FORMAT_GIF.equals(gifFormat());
+    }
+
+    static boolean isAnimatedWebpMode() {
+        return GIF_FORMAT_WEBP.equals(gifFormat());
+    }
+
+    static String gifQuality() {
+        ensureLoaded();
+        return SettingsRegistry.getStringOrDefault(GIF_QUALITY, GIF_QUALITY_BALANCED);
+    }
+
+    static boolean authorSubfolder() {
+        ensureLoaded();
+        return SettingsRegistry.getBooleanOrDefault(AUTHOR_SUBFOLDER, false);
+    }
+
+    static String externalDownloaderPackage() {
+        ensureLoaded();
+        return SettingsRegistry.getStringOrDefault(EXTERNAL_DOWNLOADER_PACKAGE, "");
     }
 
     static void setString(String settingId, String value) {

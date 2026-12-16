@@ -113,7 +113,7 @@ val customizeNewXProfileTabsPatch =
             id = "newx.profile.tabs.editor",
             category = Categories.POST_ACTIONS_MEDIA,
             strings = settingStrings("piko_newx_profile_tabs_editor"),
-            order = 160,
+            order = 162,
             fragmentClassDescriptor = PROFILE_TABS_EDITOR_DESCRIPTOR,
             iconResourceName = "ic_vector_bulleted_list",
         )

@@ -146,6 +146,7 @@ public final class TimelineScrollPositionStoreTest {
     public void onlyPostEntriesAreAnchors() {
         assertTrue(TimelineScrollPositionStore.isPostAnchor("tweet-2111445910299488679"));
         assertTrue(TimelineScrollPositionStore.isPostAnchor("home-conversation-2111444960834879958"));
+        assertTrue(TimelineScrollPositionStore.isPostAnchor("conversationthread-2111444960834879958"));
         assertFalse(TimelineScrollPositionStore.isPostAnchor("cursor-gap-2111451911403077525"));
         assertFalse(TimelineScrollPositionStore.isPostAnchor("flip-prompt-message-suspended-prompt"));
         assertFalse(TimelineScrollPositionStore.isPostAnchor("promoted-tweet-2111445910299488679"));

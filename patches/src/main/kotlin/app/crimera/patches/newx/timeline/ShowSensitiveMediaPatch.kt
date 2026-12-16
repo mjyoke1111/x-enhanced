@@ -85,7 +85,7 @@ val newXShowSensitiveMediaPatch =
                 id = "newx.content.show_sensitive_media",
                 category = Categories.CONTENT,
                 strings = settingStrings("piko_newx_show_sensitive_media"),
-                order = 300,
+                order = 320,
                 defaultValue = true,
             )
 

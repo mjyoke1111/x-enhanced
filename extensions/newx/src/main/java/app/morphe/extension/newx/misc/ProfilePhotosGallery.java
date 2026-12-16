@@ -19,6 +19,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -206,6 +207,11 @@ public final class ProfilePhotosGallery {
         // viewport that stays short after an append still loads the next page
         // exactly once instead of looping on every layout pass.
         private int autoLoadItemCount = -1;
+        private final Runnable loadMoreTimeout = () -> {
+            if (loadMoreInFlight) {
+                setLoadingMore(false);
+            }
+        };
         GalleryView(
                 Context context,
                 List<?> items,
@@ -236,15 +242,6 @@ public final class ProfilePhotosGallery {
             setClipToOutline(true);
             setVerticalScrollBarEnabled(false);
             setHorizontalScrollBarEnabled(false);
-            setOnScrollChangeListener((View.OnScrollChangeListener) (view, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-                if (scrollY <= oldScrollY || loadMoreInFlight) return;
-                paginationArmed = true;
-                checkLoadMore();
-            });
-            addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                if (loadMoreInFlight) return;
-                post(this::checkLoadMore);
-            });
 
             content = new LinearLayout(context);
             content.setOrientation(LinearLayout.VERTICAL);
@@ -256,6 +253,18 @@ public final class ProfilePhotosGallery {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
             ));
+
+            setOnScrollChangeListener((View.OnScrollChangeListener) (view, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                grid.updateVisibleWindow(scrollY, getHeight());
+                if (scrollY <= oldScrollY || loadMoreInFlight) return;
+                paginationArmed = true;
+                checkLoadMore();
+            });
+            addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                grid.updateVisibleWindow(getScrollY(), getHeight());
+                if (loadMoreInFlight) return;
+                post(this::checkLoadMore);
+            });
 
             loadingIndicator = new LoadingIndicatorView(context);
             loadingIndicator.setVisibility(View.GONE);
@@ -299,6 +308,7 @@ public final class ProfilePhotosGallery {
             boolean itemCountChanged = currentItemCount != nextItems.size();
             List<GalleryCell> cells = extractCells(nextItems);
             grid.setCells(cells);
+            grid.updateVisibleWindow(getScrollY(), getHeight());
             if (itemsChanged || itemCountChanged) {
                 final int itemCount = nextItems.size();
                 final int cellCount = cells.size();
@@ -390,14 +400,21 @@ public final class ProfilePhotosGallery {
             });
 
             // Safety timeout if network drops or no new items arrive.
-            postDelayed(() -> {
-                if (loadMoreInFlight) {
-                    setLoadingMore(false);
-                }
-            }, 6000);
+            // Cancel any previous timeout so a quick second page doesn't get prematurely cleared.
+            removeCallbacks(loadMoreTimeout);
+            postDelayed(loadMoreTimeout, 6000);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            removeCallbacks(loadMoreTimeout);
         }
 
         private void setLoadingMore(boolean loading) {
+            if (!loading) {
+                removeCallbacks(loadMoreTimeout);
+            }
             if (loadMoreInFlight != loading) {
                 logPagination("loading=" + loading);
             }
@@ -702,8 +719,12 @@ public final class ProfilePhotosGallery {
         // Delays before retrying a transiently failed thumbnail: three attempts in total.
         private static final int[] THUMBNAIL_RETRY_DELAYS_MS = {1_500, 4_000};
         private final int gapPixels;
+        private final BitSet activeCells = new BitSet();
         private List<GalleryCell> cells = Collections.emptyList();
         private Object itemClickCallback;
+        private int lastCellSize = 0;
+        private int lastViewportTop = 0;
+        private int lastViewportHeight = 0;
 
         GalleryGrid(Context context) {
             super(context);
@@ -731,13 +752,14 @@ public final class ProfilePhotosGallery {
                 image.setOnClickListener(view -> openPhoto(after));
                 if (!before.url.equals(after.url)) {
                     needsLayout = true;
-                    image.setTag(after.url);
+                    activeCells.clear(i);
+                    image.setTag(null);
                     image.setImageDrawable(null);
-                    load(image, after.url);
                 }
             }
             if (nextCells.size() < oldSize) {
                 removeViews(nextCells.size(), oldSize - nextCells.size());
+                activeCells.clear(nextCells.size(), oldSize);
             }
             for (int i = oldSize; i < nextCells.size(); i++) {
                 addView(createCellView(nextCells.get(i)));
@@ -746,13 +768,92 @@ public final class ProfilePhotosGallery {
             if (needsLayout) requestLayout();
         }
 
+        /**
+         * Viewport windowing: only loads thumbnails near the visible scroll range and detaches
+         * drawables from far-offscreen tiles so large galleries never pin thousands of bitmaps.
+         */
+        void updateVisibleWindow(int scrollY, int viewportHeight) {
+            int effectiveViewport = viewportHeight > 0
+                    ? viewportHeight
+                    : getResources().getDisplayMetrics().heightPixels;
+            lastViewportTop = scrollY;
+            lastViewportHeight = effectiveViewport;
+
+            int count = Math.min(cells.size(), getChildCount());
+            if (count == 0) {
+                activeCells.clear();
+                return;
+            }
+
+            int cellSize = lastCellSize;
+            if (cellSize <= 0) {
+                int width = getWidth() > 0
+                        ? getWidth()
+                        : getResources().getDisplayMetrics().widthPixels;
+                cellSize = Math.max(1, (width - gapPixels * (COLUMN_COUNT - 1)) / COLUMN_COUNT);
+            }
+            int rowStride = Math.max(1, cellSize + gapPixels);
+            int bufferPx = Math.max(effectiveViewport, rowStride * 3);
+            int gridTop = getTop();
+            int visibleTop = Math.max(0, scrollY - gridTop - bufferPx);
+            int visibleBottom = Math.max(0, scrollY - gridTop + effectiveViewport + bufferPx);
+
+            int firstRow = visibleTop / rowStride;
+            int lastRow = visibleBottom / rowStride;
+            int firstIndex = Math.max(0, firstRow * COLUMN_COUNT);
+            int lastIndexExclusive = Math.min(count, (lastRow + 1) * COLUMN_COUNT);
+
+            // Detach tiles that scrolled out of the buffered viewport.
+            for (int i = activeCells.nextSetBit(0); i >= 0; i = activeCells.nextSetBit(i + 1)) {
+                if (i >= firstIndex && i < lastIndexExclusive) continue;
+                activeCells.clear(i);
+                if (i < getChildCount()) {
+                    ImageView image = (ImageView) getChildAt(i);
+                    image.setTag(null);
+                    image.setImageDrawable(null);
+                }
+            }
+
+            // Load tiles inside the buffered viewport.
+            for (int i = firstIndex; i < lastIndexExclusive; i++) {
+                GalleryCell cell = cells.get(i);
+                ImageView image = (ImageView) getChildAt(i);
+                if (!activeCells.get(i) || !cell.url.equals(image.getTag())) {
+                    activeCells.set(i);
+                    image.setTag(cell.url);
+                    load(image, cell.url);
+                }
+            }
+        }
+
+        private void detachAllThumbnails() {
+            for (int i = activeCells.nextSetBit(0); i >= 0; i = activeCells.nextSetBit(i + 1)) {
+                if (i < getChildCount()) {
+                    ImageView image = (ImageView) getChildAt(i);
+                    image.setTag(null);
+                    image.setImageDrawable(null);
+                }
+            }
+            activeCells.clear();
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            post(() -> updateVisibleWindow(lastViewportTop, lastViewportHeight));
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            detachAllThumbnails();
+        }
+
         private View createCellView(GalleryCell cell) {
             ImageView image = new ImageView(getContext());
             image.setBackgroundColor(Color.TRANSPARENT);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            image.setTag(cell.url);
             image.setOnClickListener(view -> openPhoto(cell));
-            load(image, cell.url);
             return image;
         }
 
@@ -761,13 +862,17 @@ public final class ProfilePhotosGallery {
         }
 
         private void loadThumbnail(ImageView image, String url, boolean original, int attempt) {
+            String thumbUrl = thumbnailUrl(url);
+            String cacheUrl = original ? null : url;
+            String networkUrl = original ? url : thumbUrl;
             MediaThumbnailLoader.load(
                     getContext(),
-                    original ? null : thumbnailUrl(url),
-                    url,
+                    cacheUrl,
+                    networkUrl,
                     new MediaThumbnailLoader.Callback() {
                         @Override
                         public void onLoaded(Bitmap bitmap) {
+                            if (image.getParent() == null) return;
                             if (url.equals(image.getTag()) && !bitmap.isRecycled()) {
                                 image.setImageBitmap(bitmap);
                             }
@@ -775,16 +880,16 @@ public final class ProfilePhotosGallery {
 
                         @Override
                         public void onFailed(boolean transientError) {
-                            if (!url.equals(image.getTag())) return;
+                            if (!image.isAttachedToWindow() || !url.equals(image.getTag())) return;
                             if (transientError && attempt < THUMBNAIL_RETRY_DELAYS_MS.length) {
                                 // DNS flaps, timeouts and server errors can clear on a later attempt.
-                                // postDelayed holds the retry until the tile is attached.
+                                // Only retry while the tile is still attached and bound to this URL.
                                 image.postDelayed(() -> {
-                                    if (url.equals(image.getTag())) {
+                                    if (image.isAttachedToWindow() && url.equals(image.getTag())) {
                                         loadThumbnail(image, url, original, attempt + 1);
                                     }
                                 }, THUMBNAIL_RETRY_DELAYS_MS[attempt]);
-                            } else if (!original && !url.equals(thumbnailUrl(url))) {
+                            } else if (!original && !url.equals(thumbUrl)) {
                                 // The rewritten size variant was refused. The original is the last attempt.
                                 loadThumbnail(image, url, true, 0);
                             }
@@ -912,6 +1017,7 @@ public final class ProfilePhotosGallery {
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             int width = right - left;
             int cellSize = Math.max(1, (width - gapPixels * (COLUMN_COUNT - 1)) / COLUMN_COUNT);
+            lastCellSize = cellSize;
 
             for (int index = 0; index < getChildCount(); index++) {
                 int column = index % COLUMN_COUNT;

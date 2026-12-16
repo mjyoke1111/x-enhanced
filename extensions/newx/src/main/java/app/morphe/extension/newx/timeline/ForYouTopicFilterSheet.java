@@ -16,6 +16,7 @@ import app.morphe.extension.crimera.sheet.BottomSheetView;
 import app.morphe.extension.newx.settings.NewXLogger;
 import app.morphe.extension.crimera.ui.ButtonView;
 import app.morphe.extension.newx.utils.NewXUtils;
+import app.morphe.extension.shared.StringRef;
 import app.morphe.extension.shared.Utils;
 
 /** Displays the extension-owned topic selector for the For You tab. */
@@ -57,8 +58,8 @@ final class ForYouTopicFilterSheet {
             LinkedHashSet<String> selected = new LinkedHashSet<>(storedSelection);
 
             BottomSheetView sheet = new BottomSheetView(activity);
-            sheet.setTitle("For You topics");
-            sheet.setSubtitle("Select topics to show in your For You timeline");
+            sheet.setTitle(StringRef.str("piko_newx_for_you_topics_sheet_title"));
+            sheet.setSubtitle(StringRef.str("piko_newx_for_you_topics_sheet_subtitle"));
 
             LinearLayout body = new LinearLayout(activity);
             body.setOrientation(LinearLayout.VERTICAL);
@@ -121,11 +122,11 @@ final class ForYouTopicFilterSheet {
     private static void updateActionButton(ButtonView button, int selectedCount) {
         if (selectedCount > 0) {
             button.setText(selectedCount == 1
-                    ? "Show only 1 topic"
-                    : "Show only " + selectedCount + " topics");
+                    ? StringRef.str("piko_newx_for_you_topics_apply_one")
+                    : StringRef.str("piko_newx_for_you_topics_apply_many", selectedCount));
             button.setButtonStyle(ButtonView.ButtonStyle.FILLED);
         } else {
-            button.setText("Reset");
+            button.setText(StringRef.str("piko_newx_for_you_topics_reset"));
             button.setButtonStyle(ButtonView.ButtonStyle.TONAL);
         }
     }
@@ -133,5 +134,6 @@ final class ForYouTopicFilterSheet {
     private static void saveSelection(Set<String> selected) {
         ForYouTopicFilter.shared().selectedTopicIds.save(String.join(",", selected));
         ForYouTopicFilter.shared().enabled.save(!selected.isEmpty());
+        TimelineRefreshGate.markForYouFilterRefresh();
     }
 }

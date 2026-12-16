@@ -12,6 +12,8 @@ public final class NewXPostOptionActions {
     public static final String FILTERED_REPLIES_ACTION = "ServerFeedbackAction";
     public static final String CRASH_APP_ACTION = "AppealWarning";
     public static final String TRANSLATE_ACTION = "ProtectedRetweetEdu";
+    public static final String COPY_POST_TEXT_ACTION = "ConversationControlEdu";
+    public static final String COPY_POST_MARKDOWN_ACTION = "DraftTweetId";
 
     private NewXPostOptionActions() {
     }

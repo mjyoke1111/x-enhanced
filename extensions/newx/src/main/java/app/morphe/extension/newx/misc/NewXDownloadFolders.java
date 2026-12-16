@@ -7,6 +7,9 @@ import android.provider.DocumentsContract;
 
 import androidx.annotation.Nullable;
 
+import java.util.Collections;
+import java.util.List;
+
 import app.morphe.extension.crimera.downloader.FolderPicker;
 import app.morphe.extension.crimera.downloader.engine.DestinationCheck;
 import app.morphe.extension.crimera.downloader.model.ConflictPolicy;
@@ -42,8 +45,29 @@ public final class NewXDownloadFolders {
             throw new IllegalArgumentException("Cannot route a download without a MIME type");
         }
         if (mimeType.startsWith("image/")) return MediaKind.IMAGES;
-        if (mimeType.startsWith("video/")) return MediaKind.VIDEOS;
+        if (mimeType.startsWith("video/") || mimeType.startsWith("audio/")) return MediaKind.VIDEOS;
         throw new IllegalArgumentException("Unsupported download MIME type: " + mimeType);
+    }
+
+    /**
+     * Returns the SAF subpath ({@code [@userName]}) when author subfolders are enabled and a
+     * usable handle is present, or an empty list otherwise.
+     */
+    public static List<String> authorSubpath(@Nullable String username) {
+        boolean enabled;
+        try {
+            enabled = DownloadSettings.authorSubfolder();
+        } catch (RuntimeException ignored) {
+            enabled = false;
+        }
+        return authorSubpath(username, enabled);
+    }
+
+    static List<String> authorSubpath(@Nullable String username, boolean enabled) {
+        if (!enabled || username == null) return Collections.emptyList();
+        String sanitized = DownloadFileName.sanitizeSegment(username, null);
+        if (sanitized == null || sanitized.isEmpty()) return Collections.emptyList();
+        return Collections.singletonList("@" + sanitized);
     }
 
     @Nullable

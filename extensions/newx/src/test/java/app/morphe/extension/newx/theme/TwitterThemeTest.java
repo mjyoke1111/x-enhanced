@@ -42,9 +42,9 @@ public final class TwitterThemeTest {
     }
 
     @Test
-    public void unknownAppearanceFallsBackToStandard() {
+    public void unknownAppearanceFallsBackToLightsOut() {
         assertEquals(
-                TwitterTheme.STANDARD,
+                TwitterTheme.LIGHTS_OUT,
                 TwitterTheme.resolve("1", "unknown", true)
         );
     }

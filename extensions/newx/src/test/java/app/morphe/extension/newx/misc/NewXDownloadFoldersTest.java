@@ -6,6 +6,8 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.util.Collections;
+
 public final class NewXDownloadFoldersTest {
 
     @Test
@@ -27,5 +29,27 @@ public final class NewXDownloadFoldersTest {
                 NewXDownloadFolders.displayPathSettingId(NewXDownloadFolders.MediaKind.IMAGES));
         assertEquals(DownloadSettings.VIDEOS_DISPLAY_PATH,
                 NewXDownloadFolders.displayPathSettingId(NewXDownloadFolders.MediaKind.VIDEOS));
+    }
+
+    @Test
+    public void authorSubpathSanitizesHandleAndHonorsToggle() {
+        assertEquals(Collections.singletonList("@jack"),
+                NewXDownloadFolders.authorSubpath("jack", true));
+        assertEquals(Collections.singletonList("@jack"),
+                NewXDownloadFolders.authorSubpath("@jack", true));
+        assertEquals(Collections.emptyList(),
+                NewXDownloadFolders.authorSubpath("jack", false));
+        assertEquals(Collections.emptyList(),
+                NewXDownloadFolders.authorSubpath(null, true));
+        assertEquals(Collections.emptyList(),
+                NewXDownloadFolders.authorSubpath("../..", true));
+    }
+
+    @Test
+    public void audioMimeTypesRouteToVideosFolder() {
+        assertEquals(NewXDownloadFolders.MediaKind.VIDEOS,
+                NewXDownloadFolders.mediaKindFor("audio/mp4"));
+        assertEquals(NewXDownloadFolders.MediaKind.VIDEOS,
+                NewXDownloadFolders.mediaKindFor("audio/mpeg"));
     }
 }

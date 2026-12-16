@@ -87,13 +87,21 @@ private const val PENDING_ANCHOR_SORT_INDEX_DESCRIPTOR =
     "$TIMELINE_POSITION_STORE_DESCRIPTOR->pendingAnchorSortIndex(${ENUM_DESCRIPTOR}${STRING_DESCRIPTOR}J)J"
 private const val CONSUME_ANCHOR_DESCRIPTOR =
     "$TIMELINE_POSITION_STORE_DESCRIPTOR->consumeAnchor(${ENUM_DESCRIPTOR}${STRING_DESCRIPTOR}JI)[I"
-private const val RECORD_ANCHOR_SEARCH_DESCRIPTOR =
-    "$TIMELINE_POSITION_STORE_DESCRIPTOR->recordAnchorSearch(IJZ)V"
+private const val ANCHOR_SEARCH_SESSION_DESCRIPTOR =
+    "Lapp/morphe/extension/newx/timeline/TimelineScrollPositionStore\$AnchorSearchSession;"
+private const val BEGIN_ANCHOR_SEARCH_DESCRIPTOR =
+    "$TIMELINE_POSITION_STORE_DESCRIPTOR->beginAnchorSearch(${ENUM_DESCRIPTOR}${STRING_DESCRIPTOR}JI)$ANCHOR_SEARCH_SESSION_DESCRIPTOR"
+private const val CONSIDER_FALLBACK_DESCRIPTOR =
+    "$ANCHOR_SEARCH_SESSION_DESCRIPTOR->considerFallback(I${STRING_DESCRIPTOR}J)V"
+private const val RECORD_RESULT_DESCRIPTOR =
+    "$ANCHOR_SEARCH_SESSION_DESCRIPTOR->recordResult(JZ)V"
+private const val IS_ANY_RESTORE_ENABLED_DESCRIPTOR =
+    "$TIMELINE_POSITION_STORE_DESCRIPTOR->isAnyRestoreEnabled()Z"
 private const val STRING_EQUALS_DESCRIPTOR = "$STRING_DESCRIPTOR->equals($OBJECT_DESCRIPTOR)Z"
 private const val LONG_COMPARE_DESCRIPTOR = "Ljava/lang/Long;->compare(JJ)I"
 private const val RESTORE_ANCHOR_NEXT_LABEL = "piko_newx_restore_anchor_next"
-private const val SETTING_READ_DESCRIPTOR =
-    "$SETTINGS_REGISTRY_DESCRIPTOR->getBooleanOrDefault($STRING_DESCRIPTOR)Z"
+private const val RESTORE_ANCHOR_ID_NEXT_LABEL = "piko_newx_restore_anchor_id_next"
+private const val RESTORE_ANCHOR_SKIP_RECORD_LABEL = "piko_newx_restore_anchor_skip_record"
 
 /**
  * Branch destination that skips the in-memory restore attempt. The other two smali labels are gone:
@@ -954,9 +962,10 @@ val restoreTimelinePositionPatch =
             // the one the surrounding getter branches into for a missing position. `replaceInstruction`
             // writes into the existing location, so the labels already on it keep pointing here (and run
             // the read below); a typed insertion would leave them on the holder allocation instead.
+            // Check either timeline or profile restore so profile-only configurations still restore.
             getterMethod.replaceInstruction(
                 fallbackHolderCandidate.index,
-                "const-string v${fallbackRead.register}, \"newx.timeline.restore_position\"",
+                "invoke-static {}, $IS_ANY_RESTORE_ENABLED_DESCRIPTOR",
             )
             // The holder allocation is the instruction both guard jumps below land on, and
             // `Target.Original` addresses the instruction already sitting at the hook index, so the
@@ -973,7 +982,6 @@ val restoreTimelinePositionPatch =
                 index = fallbackHolderCandidate.index + 1,
                 relocateBranchTargets = false,
             ) {
-                invokeStatic(methodReference(SETTING_READ_DESCRIPTOR), fallbackRead.register)
                 moveResult(fallbackRead.register, "Z")
                 ifEqz(fallbackRead.register, Target.Original)
                 move(fallbackRepositoryRegister, getterMethod.p0Register, OBJECT_DESCRIPTOR)
@@ -2382,6 +2390,8 @@ val restoreTimelinePositionPatch =
                 moveResult(7, "J")
                 invokeInterface(methodReference("$LIST_DESCRIPTOR->size()I"), 6)
                 moveResult(10, "I")
+                invokeStatic(methodReference(BEGIN_ANCHOR_SEARCH_DESCRIPTOR), 0, 1, 2, 3, 10)
+                moveResult(5, ANCHOR_SEARCH_SESSION_DESCRIPTOR)
                 constInt(9, 0)
                 label(RESTORE_ANCHOR_LOOP_LABEL)
                 ifGe(9, 10, Target.Local(RESTORE_ANCHOR_ID_SEARCH_LABEL))
@@ -2408,7 +2418,9 @@ val restoreTimelinePositionPatch =
                 intAddLiteral8(9, 9, 1)
                 goto(Target.Local(RESTORE_ANCHOR_LOOP_LABEL))
                 // A reloaded timeline can carry the same entry under a new sort index. Match the entry id
-                // alone and stage the row's current sort index, since the scroll key needs both.
+                // alone and stage the row's current sort index, since the scroll key needs both. While
+                // scanning, also track the post with the closest sortIndex so an evicted anchor falls back
+                // nearby instead of jumping to (0, 0).
                 label(RESTORE_ANCHOR_ID_SEARCH_LABEL)
                 constInt(9, 0)
                 label(RESTORE_ANCHOR_ID_LOOP_LABEL)
@@ -2419,8 +2431,13 @@ val restoreTimelinePositionPatch =
                 invokeInterface(itemEntryIdGetter, 11)
                 moveResult(12, STRING_DESCRIPTOR)
                 invokeVirtual(methodReference(STRING_EQUALS_DESCRIPTOR), 4, 12)
-                moveResult(12, "Z")
-                ifNez(12, Target.Local(RESTORE_ANCHOR_ID_FOUND_LABEL))
+                moveResult(13, "Z")
+                ifNez(13, Target.Local(RESTORE_ANCHOR_ID_FOUND_LABEL))
+                ifEqz(5, Target.Local(RESTORE_ANCHOR_ID_NEXT_LABEL))
+                invokeInterface(itemSortIndexGetter, 11)
+                moveResult(13, "J")
+                invokeVirtual(methodReference(CONSIDER_FALLBACK_DESCRIPTOR), 5, 9, 12, 13, 14)
+                label(RESTORE_ANCHOR_ID_NEXT_LABEL)
                 intAddLiteral8(9, 9, 1)
                 goto(Target.Local(RESTORE_ANCHOR_ID_LOOP_LABEL))
                 label(RESTORE_ANCHOR_ID_FOUND_LABEL)
@@ -2435,7 +2452,9 @@ val restoreTimelinePositionPatch =
                 label(RESTORE_ANCHOR_EXACT_LABEL)
                 constInt(12, 1)
                 label(RESTORE_ANCHOR_CONSUME_LABEL)
-                invokeStatic(methodReference(RECORD_ANCHOR_SEARCH_DESCRIPTOR), 10, 7, 8, 12)
+                ifEqz(5, Target.Local(RESTORE_ANCHOR_SKIP_RECORD_LABEL))
+                invokeVirtual(methodReference(RECORD_RESULT_DESCRIPTOR), 5, 7, 8, 12)
+                label(RESTORE_ANCHOR_SKIP_RECORD_LABEL)
                 invokeStatic(
                     methodReference(CONSUME_ANCHOR_DESCRIPTOR),
                     0,

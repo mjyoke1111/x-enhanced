@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.util.Collections;
 
 import app.morphe.extension.newx.translation.TranslatorConfig.CustomProvider;
+import app.morphe.extension.newx.translation.TranslatorConfig.CustomType;
 
 public final class LibreTranslateProvider implements TranslationProvider {
     private final CustomProvider provider;
@@ -42,9 +43,12 @@ public final class LibreTranslateProvider implements TranslationProvider {
                     .put("source", sourceHint == null ? "auto" : TranslatorConfig.primaryLanguage(sourceHint))
                     .put("target", TranslatorConfig.primaryLanguage(targetLanguage))
                     .put("format", "text");
-            if (!provider.apiKey.isEmpty()) body.put("api_key", provider.apiKey);
+            if (provider.apiKey != null && !provider.apiKey.isEmpty()) {
+                body.put("api_key", provider.apiKey);
+            }
+            String baseUrl = TranslatorConfig.normalizeCustomUrl(CustomType.LIBRETRANSLATE, provider.url);
             String response = TranslationHttp.postJson(
-                    provider.url + "/translate",
+                    baseUrl + "/translate",
                     Collections.emptyMap(),
                     body
             );
@@ -59,13 +63,13 @@ public final class LibreTranslateProvider implements TranslationProvider {
         return translateText(postText, null, targetLanguage);
     }
 
-    private TranslationResult parseResponse(String response) throws IOException {
+    TranslationResult parseResponse(String response) throws IOException {
         try {
             JSONObject json = new JSONObject(response);
-            String text = json.optString("translatedText", "");
+            String text = TranslationHttp.optNonNullString(json, "translatedText", "");
             if (text.isEmpty()) throw new IOException(provider.name + " returned no translation");
             JSONObject detected = json.optJSONObject("detectedLanguage");
-            String source = detected == null ? null : detected.optString("language", null);
+            String source = TranslationHttp.optNonNullString(detected, "language");
             return new TranslationResult(text, TranslatorConfig.normalizeLanguage(source));
         } catch (JSONException exception) {
             throw new IOException("Malformed " + provider.name + " response", exception);

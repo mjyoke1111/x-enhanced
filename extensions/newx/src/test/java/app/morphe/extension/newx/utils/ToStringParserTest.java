@@ -116,4 +116,32 @@ public final class ToStringParserTest {
                 sourceInfo
         );
     }
+
+    @Test
+    public void urlWithParenthesesAndCommasIsNotTruncated() {
+        String entity = "UrlEntity(displayUrl=en.wikipedia.org/wiki/Foo_(bar), " +
+                "expandedUrl=https://en.wikipedia.org/wiki/Foo_(bar),baz, " +
+                "url=https://t.co/abc)";
+        assertEquals(
+                "https://en.wikipedia.org/wiki/Foo_(bar),baz",
+                ToStringParser.fieldValue(entity, "expandedUrl")
+        );
+        assertEquals("https://t.co/abc", ToStringParser.fieldValue(entity, "url"));
+    }
+
+    @Test
+    public void trailingEmptyFieldDoesNotThrowOutOfBounds() {
+        assertNull(ToStringParser.fieldValue("Obj(url=", "url"));
+        assertNull(ToStringParser.fieldValue("Obj(url=)", "url"));
+        assertNull(ToStringParser.fieldValue("Obj(url=, next=1)", "url"));
+    }
+
+    @Test
+    public void respectsDelimiterBoundariesAgainstPrefixCollisions() {
+        String text = "Obj(userId=999, id=123, mediaId=456)";
+        assertEquals("123", ToStringParser.fieldValue(text, "id"));
+        assertEquals("999", ToStringParser.fieldValue(text, "userId"));
+        assertEquals("456", ToStringParser.fieldValue(text, "mediaId"));
+        assertEquals("42", ToStringParser.fieldValue("[id=42]", "id"));
+    }
 }

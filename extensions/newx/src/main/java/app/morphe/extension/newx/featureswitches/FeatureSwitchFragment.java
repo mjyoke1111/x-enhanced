@@ -3,6 +3,7 @@ package app.morphe.extension.newx.featureswitches;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -12,9 +13,11 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Spinner;
@@ -70,13 +73,68 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
         content.setOrientation(LinearLayout.VERTICAL);
         root.addView(content, matchParent());
 
+        LinearLayout searchWrapper = new LinearLayout(context);
+        searchWrapper.setOrientation(LinearLayout.HORIZONTAL);
+        searchWrapper.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable searchBg = new GradientDrawable();
+        searchBg.setColor(Theme.surfaceVariant(context));
+        searchBg.setCornerRadius(Theme.dpToPx(context, 24f));
+        searchWrapper.setBackground(searchBg);
+        searchWrapper.setPadding(
+                Theme.dpToPx(context, 14f),
+                0,
+                Theme.dpToPx(context, 8f),
+                0
+        );
+
+        int searchIconId = context.getResources().getIdentifier(
+                "ic_vector_search_stroke",
+                "drawable",
+                context.getPackageName()
+        );
+        if (searchIconId != 0) {
+            ImageView icon = new ImageView(context);
+            icon.setImageResource(searchIconId);
+            icon.setColorFilter(Theme.secondaryText(context));
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            int iconSize = Theme.dpToPx(context, 18f);
+            LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(iconSize, iconSize);
+            iconParams.setMarginEnd(Theme.dpToPx(context, 8f));
+            searchWrapper.addView(icon, iconParams);
+        }
+
         search = SettingsUi.textInput(
                 context,
                 StringRef.str("piko_newx_feature_switch_search_hint"),
                 InputType.TYPE_CLASS_TEXT
         );
         search.setSingleLine(true);
-        content.addView(search, new LinearLayout.LayoutParams(-1, -2));
+        search.setBackground(null);
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setMinimumHeight(Theme.dpToPx(context, 44f));
+        searchWrapper.addView(search, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView clearButton = new TextView(context);
+        clearButton.setText("\u00D7");
+        clearButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        clearButton.setTextColor(Theme.secondaryText(context));
+        clearButton.setGravity(Gravity.CENTER);
+        clearButton.setContentDescription(StringRef.str("piko_newx_settings_search_clear"));
+        clearButton.setMinimumWidth(Theme.dpToPx(context, 40f));
+        clearButton.setMinimumHeight(Theme.dpToPx(context, 40f));
+        clearButton.setVisibility(View.GONE);
+        SettingsUi.applyRippleBackground(clearButton);
+        clearButton.setOnClickListener(ignored -> search.setText(""));
+        searchWrapper.addView(clearButton, new LinearLayout.LayoutParams(-2, -2));
+
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, -2);
+        searchParams.setMargins(
+                Theme.dpToPx(context, 16f),
+                Theme.dpToPx(context, 8f),
+                Theme.dpToPx(context, 16f),
+                Theme.dpToPx(context, 8f)
+        );
+        content.addView(searchWrapper, searchParams);
         content.addView(SettingsUi.divider(context));
 
         FrameLayout listContainer = new FrameLayout(context);
@@ -124,6 +182,7 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
 
             @Override
             public void onTextChanged(CharSequence value, int start, int before, int count) {
+                clearButton.setVisibility(value != null && value.length() > 0 ? View.VISIBLE : View.GONE);
                 refresh();
             }
 
@@ -157,7 +216,8 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
                 entry.getKey(),
                 entry.getType(),
                 entry.getEffectiveValue(),
-                entry.hasUserOverride()
+                entry.hasUserOverride() || entry.hasMismatchedUserOverride(),
+                entry.getMismatchedOverrideType()
         );
     }
 
@@ -212,7 +272,16 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
             @Override
             public View getDropDownView(int position, View convertView, ViewGroup parent) {
                 TextView item = (TextView) super.getDropDownView(position, convertView, parent);
+                item.setTextColor(Theme.primaryText(context));
+                item.setBackgroundColor(Theme.surfaceContainerHigh(context));
+                item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
                 item.setTypeface(app.morphe.extension.newx.misc.UpdateFont.customTypefaceOr(item.getTypeface()));
+                item.setPadding(
+                        Theme.dpToPx(context, 16f),
+                        Theme.dpToPx(context, 12f),
+                        Theme.dpToPx(context, 16f),
+                        Theme.dpToPx(context, 12f)
+                );
                 return item;
             }
         };
@@ -227,8 +296,15 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
 
         DialogView dialog = new DialogView(context)
                 .setTitle(StringRef.str("piko_newx_feature_switch_add_title"))
-                .setBodyView(form);
+                .setScrollableBodyView(form);
         dialog.getDialog().setCanceledOnTouchOutside(true);
+
+        ButtonView cancel = new ButtonView(
+                context,
+                ButtonView.ButtonStyle.TEXT,
+                StringRef.str("piko_newx_feature_switch_cancel")
+        );
+        cancel.setOnClickListener(ignored -> dialog.dismiss());
 
         ButtonView next = new ButtonView(
                 context,
@@ -245,22 +321,36 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
                 showValidation(validation, "piko_newx_feature_switch_duplicate_key");
                 return;
             }
-            FeatureSwitchStore.ValueType valueType =
-                    FeatureSwitchStore.ValueType.values()[type.getSelectedItemPosition()];
+            FeatureSwitchStore.ValueType[] values = FeatureSwitchStore.ValueType.values();
+            int selectedPos = type.getSelectedItemPosition();
+            if (selectedPos < 0 || selectedPos >= values.length) selectedPos = 0;
+            FeatureSwitchStore.ValueType valueType = values[selectedPos];
             dialog.dismiss();
-            showValueEditor(featureKey, valueType, defaultValue(valueType), false);
+            showValueEditor(featureKey, valueType, defaultValue(valueType), false, null);
         });
-        dialog.addButton(next).show();
+        dialog.addButton(cancel).addButton(next).show();
     }
 
     private void showValueEditor(
             String featureKey,
             FeatureSwitchStore.ValueType featureType,
             @Nullable Object effectiveValue,
-            boolean hasUserOverride
+            boolean canRemoveOverride,
+            @Nullable FeatureSwitchStore.ValueType mismatchedOverrideType
     ) {
         Context context = requireContext();
         LinearLayout form = dialogForm(context);
+
+        if (mismatchedOverrideType != null) {
+            TextView mismatchNotice = SettingsUi.summaryText(context);
+            mismatchNotice.setTextColor(Theme.error(context));
+            mismatchNotice.setText(StringRef.str(
+                    "piko_newx_feature_switch_type_mismatch_notice",
+                    typeLabel(mismatchedOverrideType)
+            ));
+            mismatchNotice.setPadding(0, 0, 0, Theme.dpToPx(context, 10f));
+            form.addView(mismatchNotice, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         SettingsUi.SwitchRow booleanValue = null;
         EditText textValue = null;
@@ -294,15 +384,15 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
         DialogView dialog = new DialogView(context)
                 .setTitle(StringRef.str("piko_newx_feature_switch_edit_title"))
                 .setSubtitle(featureKey)
-                .setBodyView(form);
+                .setScrollableBodyView(form);
         ButtonView remove = null;
-        if (hasUserOverride) {
+        if (canRemoveOverride) {
             remove = new ButtonView(
                     context,
                     ButtonView.ButtonStyle.TEXT,
                     StringRef.str("piko_newx_feature_switch_remove")
             );
-            remove.setTextColor(Color.rgb(244, 33, 46));
+            remove.setTextColor(Theme.error(context));
             remove.setOnClickListener(ignored -> {
                 store.removeOverride(featureKey);
                 refresh();
@@ -311,6 +401,13 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
         }
 
         dialog.getDialog().setCanceledOnTouchOutside(true);
+
+        ButtonView cancel = new ButtonView(
+                context,
+                ButtonView.ButtonStyle.TEXT,
+                StringRef.str("piko_newx_feature_switch_cancel")
+        );
+        cancel.setOnClickListener(ignored -> dialog.dismiss());
 
         ButtonView save = new ButtonView(
                 context,
@@ -329,7 +426,7 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
         ));
 
         if (remove != null) dialog.addButton(remove);
-        dialog.addButton(save).show();
+        dialog.addButton(cancel).addButton(save).show();
     }
 
     private LinearLayout dialogForm(Context context) {
@@ -346,7 +443,8 @@ public final class FeatureSwitchFragment extends CustomScreenFragment implements
 
     private TextView validationText(Context context) {
         TextView validation = SettingsUi.summaryText(context);
-        validation.setTextColor(Color.rgb(244, 33, 46));
+        validation.setTextColor(Theme.error(context));
+        validation.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         validation.setPadding(0, Theme.dpToPx(context, 8f), 0, 0);
         validation.setVisibility(View.GONE);
         return validation;

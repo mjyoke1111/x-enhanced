@@ -30,6 +30,8 @@ final class NewXMediaPicker {
         options.merge = SettingsRegistry.getBooleanOrDefault(MERGE_BUTTON_SETTING_ID, true);
         options.layoutMode = SettingsRegistry.getStringOrDefault(LAYOUT_SETTING_ID, LAYOUT_DEFAULT);
         options.gridColumns = SettingsRegistry.getStringOrDefault(GRID_COLUMNS_SETTING_ID, GRID_COLUMNS_DEFAULT);
+        options.shareButton = true;
+        options.externalDownloader = true;
         options.layoutStore = NewXMediaPicker::saveLayoutMode;
         return options;
     }

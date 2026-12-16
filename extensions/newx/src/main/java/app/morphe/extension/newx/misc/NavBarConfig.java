@@ -33,7 +33,8 @@ public final class NavBarConfig {
     private final StringSetting hidden = new StringSetting(HIDDEN_KEY, "");
     private final StringSetting replacement = new StringSetting(REPLACEMENT_KEY, "");
 
-    private NavBarConfig() {
+    /** Package-private so tests can build an isolated configuration. */
+    NavBarConfig() {
     }
 
     public static NavBarConfig shared() {
@@ -119,6 +120,13 @@ public final class NavBarConfig {
                     exception
             );
         }
+    }
+
+    /** Clears stored order, hidden items, and destination replacements. */
+    public void reset() {
+        order.save("");
+        hidden.save("");
+        replacement.save("");
     }
 
     private static void removeDestinationFromOtherTabs(

@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import app.morphe.extension.newx.settings.NewXLogger;
 import app.morphe.extension.shared.settings.BooleanSetting;
 import app.morphe.extension.shared.settings.StringSetting;
 
@@ -107,39 +108,38 @@ public final class ForYouTopicFilter {
             @Nullable Object options
     ) {
         if (filterType == null) {
-            throw new IllegalStateException("NewX topic filter type is missing");
+            NewXLogger.printInfo(() -> "NewX topic filter type is missing; skipping capture");
+            return;
         }
         if (!isTopicFilterType(filterType)) return;
         if (!(options instanceof Iterable<?> iterable)) {
-            throw new IllegalStateException(
-                    "NewX topic filter options are not iterable: " + options
-            );
+            NewXLogger.printInfo(() -> "NewX topic filter options are not iterable: " + options);
+            return;
         }
 
         LinkedHashMap<String, Topic> captured = new LinkedHashMap<>();
         int optionIndex = 0;
         for (Object option : iterable) {
+            int currentIndex = optionIndex++;
             if (option == null) {
-                throw new IllegalStateException(
-                        "NewX topic filter option " + optionIndex + " is null"
-                );
+                NewXLogger.printInfo(() -> "NewX topic filter option " + currentIndex + " is null; skipping");
+                continue;
             }
             String optionText = String.valueOf(option);
             Topic topic = parseTopicOptionText(optionText);
             if (topic == null) {
-                throw new IllegalStateException(
-                        "NewX topic filter option format changed: " + optionText
-                );
+                NewXLogger.printInfo(() -> "NewX topic filter option format unrecognized; skipping: " + optionText);
+                continue;
             }
-            if (captured.put(topic.id, topic) != null) {
-                throw new IllegalStateException(
-                        "NewX topic filter contains duplicate topic ID: " + topic.id
-                );
+            if (captured.containsKey(topic.id)) {
+                NewXLogger.printInfo(() -> "NewX topic filter contains duplicate topic ID; skipping: " + topic.id);
+                continue;
             }
-            optionIndex++;
+            captured.put(topic.id, topic);
         }
         if (captured.isEmpty()) {
-            throw new IllegalStateException("NewX topic filter returned no topic options");
+            NewXLogger.printInfo(() -> "NewX topic filter returned no valid topic options; keeping existing catalog");
+            return;
         }
 
         Settings settings = shared();
@@ -173,10 +173,12 @@ public final class ForYouTopicFilter {
 
     @Nullable
     public static List<String> resolveForYouTopicIds(@Nullable List<String> originalTopicIds) {
+        Settings settings = shared();
+        if (!settings.enabled.get()) return originalTopicIds;
         return resolveForYouTopicIds(
                 originalTopicIds,
-                shared().enabled.get(),
-                parseTopicIds(shared().selectedTopicIds.get())
+                true,
+                parseTopicIds(settings.selectedTopicIds.get())
         );
     }
 
@@ -188,20 +190,20 @@ public final class ForYouTopicFilter {
     ) {
         if (!enabled) return originalTopicIds;
         if (configuredTopicIds == null) {
-            throw new IllegalStateException("NewX topic filter selection is missing");
+            NewXLogger.printInfo(() -> "NewX topic filter selection is missing; preserving native topics");
+            return originalTopicIds;
         }
         if (configuredTopicIds.isEmpty()) return originalTopicIds;
 
         LinkedHashSet<String> selectedTopicIds = new LinkedHashSet<>();
         for (String topicId : configuredTopicIds) {
             if (!isPositiveTopicId(topicId)) {
-                throw new IllegalStateException(
-                        "NewX topic filter selection contains an invalid ID: " + topicId
-                );
+                NewXLogger.printInfo(() -> "NewX topic filter selection contains an invalid ID; skipping: " + topicId);
+                continue;
             }
             selectedTopicIds.add(topicId);
         }
-        return new ArrayList<>(selectedTopicIds);
+        return selectedTopicIds.isEmpty() ? originalTopicIds : new ArrayList<>(selectedTopicIds);
     }
 
     @Nullable
@@ -271,10 +273,10 @@ public final class ForYouTopicFilter {
         LinkedHashSet<String> topicIds = new LinkedHashSet<>();
         for (String serializedTopicId : serialized.split(",", -1)) {
             String topicId = serializedTopicId.trim();
+            if (topicId.isEmpty()) continue;
             if (!isPositiveTopicId(topicId)) {
-                throw new IllegalArgumentException(
-                        "NewX topic filter setting contains an invalid ID: " + serializedTopicId
-                );
+                NewXLogger.printInfo(() -> "NewX topic filter setting contains an invalid ID; skipping: " + serializedTopicId);
+                continue;
             }
             topicIds.add(topicId);
         }
@@ -285,25 +287,30 @@ public final class ForYouTopicFilter {
         if (topicCatalogLoaded) return;
         topicCatalogLoaded = true;
         String serialized = settings.topicCatalog.get();
-        if (serialized.isEmpty()) return;
+        if (serialized == null || serialized.isEmpty()) return;
 
         try {
             JSONArray array = new JSONArray(serialized);
             for (int index = 0; index < array.length(); index++) {
+                int entryIndex = index;
                 JSONObject object = array.optJSONObject(index);
                 if (object == null) {
-                    throw new JSONException("entry " + index + " is not an object");
+                    NewXLogger.printInfo(() -> "NewX topic catalog entry " + entryIndex + " is not an object; skipping");
+                    continue;
                 }
                 Topic topic = createTopic(object.optString("id", ""), object.optString("name", ""));
                 if (topic == null) {
-                    throw new JSONException("entry " + index + " is not a valid topic");
+                    NewXLogger.printInfo(() -> "NewX topic catalog entry " + entryIndex + " is not a valid topic; skipping");
+                    continue;
                 }
-                if (TOPIC_CATALOG.put(topic.id, topic) != null) {
-                    throw new JSONException("entry " + index + " duplicates topic ID " + topic.id);
+                if (TOPIC_CATALOG.containsKey(topic.id)) {
+                    NewXLogger.printInfo(() -> "NewX topic catalog entry " + entryIndex + " duplicates topic ID " + topic.id + "; skipping");
+                    continue;
                 }
+                TOPIC_CATALOG.put(topic.id, topic);
             }
         } catch (JSONException exception) {
-            throw new IllegalStateException("NewX topic catalog is invalid", exception);
+            NewXLogger.printException(() -> "NewX topic catalog is invalid; ignoring stored catalog", exception);
         }
     }
 
@@ -316,7 +323,7 @@ public final class ForYouTopicFilter {
                 object.put("name", topic.name);
                 array.put(object);
             } catch (JSONException exception) {
-                throw new IllegalStateException("NewX topic catalog could not be serialized", exception);
+                NewXLogger.printException(() -> "NewX topic catalog entry could not be serialized", exception);
             }
         }
         settings.topicCatalog.save(array.toString());
@@ -324,7 +331,11 @@ public final class ForYouTopicFilter {
 
     private static void notifyTopicListeners() {
         for (Runnable listener : TOPIC_LISTENERS) {
-            listener.run();
+            try {
+                listener.run();
+            } catch (RuntimeException exception) {
+                NewXLogger.printException(() -> "NewX topic catalog listener failed", exception);
+            }
         }
     }
 }

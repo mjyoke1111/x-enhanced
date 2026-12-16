@@ -8,7 +8,7 @@ package app.crimera.patches.newx.misc.clone
 
 import app.crimera.patches.common.scopedMatchAll
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
-import app.crimera.patches.newx.utils.unsupportedOnMount
+import app.crimera.patches.newx.utils.requiresPackageChange
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
@@ -48,13 +48,13 @@ val clonePatch = patch(
             + "This allows you to install the patched X alongside the original X or other patched X.",
     default = false,
 ) {
-    unsupportedOnMount(default = false)
+    requiresPackageChange(default = false)
     compatibleWith(COMPATIBILITY_NEW_X)
     category("NewX patches")
 
     val packageName by stringOption(
         key = "packageName",
-        default = "com.twitter.android.piko",
+        default = "com.twitter.android.xenhanced",
         title = "Package name",
         description = "A new package name for the patched app.",
         required = true,
@@ -64,7 +64,7 @@ val clonePatch = patch(
 
     val appName by stringOption(
         key = "appName",
-        default = "X Piko",
+        default = "X Enhanced",
         title = "App name",
         description = "A new app name (label). Entering \"X\" will skip changing the app name.",
         required = true,
@@ -93,27 +93,35 @@ val clonePatch = patch(
                 )
             }
 
-            // Rename custom permissions
+            // Rename custom permissions across <uses-permission> and all manifest components
             val permissions = manifest.elements("permission").toList()
-            val usesPermissions = manifest.elements("uses-permission").toList()
-            val services = application.elements("service").toList()
+            val usesPermissions =
+                manifest.elements("uses-permission").toList() +
+                    manifest.elements("uses-permission-sdk-23").toList()
+            val components =
+                listOf(application) +
+                    listOf("activity", "activity-alias", "service", "receiver", "provider")
+                        .flatMap { tag -> application.elements(tag).toList() }
 
             permissions.forEach {
                 val oldName = it.attribute("android:name").orEmpty()
                 val newName = oldName.replace(ORIGINAL_PACKAGE_NAME, newPackageName)
+                if (oldName.isEmpty() || oldName == newName) return@forEach
                 it.setAttribute("android:name", newName)
 
-                // Rename the corresponding uses-permission
-                usesPermissions.firstOrNull { usesPermission -> usesPermission.attribute("android:name") == oldName }
-                    ?.setAttribute("android:name", newName)
+                // Rename every corresponding uses-permission
+                usesPermissions.forEach { usesPermission ->
+                    if (usesPermission.attribute("android:name") == oldName) {
+                        usesPermission.setAttribute("android:name", newName)
+                    }
+                }
 
-                // Rename the corresponding android:permission attribute for components
-                // As of now, custom permissions apply to only one service.
-                // (TwitterAuthenticationService has "com.twitter.android.auth.login.ACCESS" permission)
-                // Therefore, we will only check the services.
-                services.forEach { service ->
-                    if (service.attribute("android:permission") == oldName) {
-                        service.setAttribute("android:permission", newName)
+                // Rename corresponding permission attributes across all application components
+                components.forEach { component ->
+                    for (attr in listOf("android:permission", "android:readPermission", "android:writePermission")) {
+                        if (component.attribute(attr) == oldName) {
+                            component.setAttribute(attr, newName)
+                        }
                     }
                 }
             }

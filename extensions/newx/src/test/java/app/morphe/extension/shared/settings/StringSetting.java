@@ -6,6 +6,10 @@ public final class StringSetting extends Setting<String> {
         super(key, defaultValue, false);
     }
 
+    public StringSetting(String key, String defaultValue, boolean rebootApp, boolean includeWithImportExport) {
+        super(key, defaultValue, rebootApp);
+    }
+
     @Override
     public String get() {
         return super.get();

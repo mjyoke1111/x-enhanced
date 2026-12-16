@@ -26,25 +26,31 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
+import app.morphe.extension.crimera.logging.LogSanitizer;
 import app.morphe.extension.shared.Utils;
 
 /**
- * Captures uncaught NewX crashes to a log file and surfaces a notification
+ * Captures uncaught NewX crashes to a sanitized log file and surfaces a notification
  * with share and copy-to-clipboard actions.
  *
  * <p>The report is written synchronously to app-private storage so it survives
- * scoped storage restrictions, then re-surfaced on the next launch (when the
+ * scoped storage restrictions, then re-surfaced once on the next launch (when the
  * process is healthy enough to toast and notify reliably).</p>
  */
 public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
     static final String EXTRA_CRASH_PATH = "app.morphe.extension.newx.extra.CRASH_PATH";
     static final int MAX_REPORT_CHARS = 128 * 1024;
-    static final int MAX_SHARE_CHARS = 48 * 1024;
+    /** Kept small enough to never trigger PendingIntent TransactionTooLargeException over Binder. */
+    static final int MAX_SHARE_CHARS = 8 * 1024;
 
     private static final String PREFS_NAME = "piko_newx_crash";
     private static final String KEY_PENDING_CRASH = "pending_crash_path";
@@ -53,6 +59,23 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
     private static final int NOTIFICATION_ID = 0x50494B58;
     private static final int MAX_OLD_FILES = 5;
     private static final String TRUNCATION_SUFFIX = "\n[text truncated]";
+    private static final LogSanitizer SANITIZER = LogSanitizer.withExtraKeys(
+            "bounce[_-]?deeplink",
+            "x-csrf-token",
+            "auth[_-]?token",
+            "ct0",
+            "twid"
+    );
+    private static final Pattern AUTH_BEARER_PATTERN =
+            Pattern.compile("(?i)\\bAuthorization\\s*:\\s*Bearer\\s+[A-Za-z0-9._~+/=-]+");
+    private static final Pattern BEARER_PATTERN =
+            Pattern.compile("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+");
+    private static final String AUTH_BEARER_PLACEHOLDER = "\u0000AUTH_BEARER_REDACTED\u0000";
+    private static final String BEARER_PLACEHOLDER = "\u0000BEARER_REDACTED\u0000";
+    private static final Pattern URL_QUERY_PATTERN =
+            Pattern.compile("(https?://[^\\s?#]+)\\?[^\\s#]+");
+    private static final Pattern API_KEY_PATTERN =
+            Pattern.compile("\\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,})\\b");
 
     private static volatile boolean installed;
     private static final ThreadLocal<Boolean> IN_CRASH_HANDLER = new ThreadLocal<>();
@@ -83,6 +106,7 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
             }
         }
         try {
+            pruneOldFilesAsync(applicationContext);
             showPendingCrash(applicationContext);
         } catch (Throwable ignored) {
             // Diagnostics must never break app startup.
@@ -94,9 +118,9 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         if (!Boolean.TRUE.equals(IN_CRASH_HANDLER.get())) {
             IN_CRASH_HANDLER.set(Boolean.TRUE);
             try {
-                File report = saveCrashReport(context, throwable);
-                showToast(context, "Piko crash log saved: " + report.getName());
-                showCrashNotification(context, report);
+                // Persist synchronously; notification and toast are surfaced once on the next launch
+                // when the process is healthy, avoiding duplicate notifications and Binder hazards.
+                saveCrashReport(context, thread, throwable);
             } catch (Throwable ignored) {
                 // The original handler must still run even if reporting fails.
             } finally {
@@ -111,16 +135,33 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         System.exit(10);
     }
 
+    /** Redacts auth tokens, bearer credentials, API keys, and sensitive URLs/query params. */
+    static String sanitize(String value) {
+        if (value == null || value.isEmpty()) return value;
+        String sanitized = AUTH_BEARER_PATTERN.matcher(value).replaceAll(AUTH_BEARER_PLACEHOLDER);
+        sanitized = BEARER_PATTERN.matcher(sanitized).replaceAll(BEARER_PLACEHOLDER);
+        sanitized = API_KEY_PATTERN.matcher(sanitized).replaceAll("[redacted]");
+        try {
+            sanitized = SANITIZER.sanitize(sanitized);
+        } catch (Throwable ignored) {
+            // Fallback if LogSanitizer is unavailable: at least strip query parameters from URLs.
+            sanitized = URL_QUERY_PATTERN.matcher(sanitized).replaceAll("$1?[redacted]");
+        }
+        sanitized = sanitized.replace(AUTH_BEARER_PLACEHOLDER, "Authorization: Bearer [redacted]");
+        sanitized = sanitized.replace(BEARER_PLACEHOLDER, "Bearer [redacted]");
+        return sanitized;
+    }
+
     /** Pure report assembly; kept android-free so it stays unit-testable. */
     static String formatReport(
             String deviceInfo,
             String appInfo,
             String threadName,
             String stackTrace) {
-        String safeDeviceInfo = deviceInfo != null ? deviceInfo : "Unavailable";
-        String safeAppInfo = appInfo != null ? appInfo : "Unavailable";
-        String safeThreadName = threadName != null ? threadName : "unknown";
-        String safeStackTrace = stackTrace != null ? stackTrace : "Unavailable";
+        String safeDeviceInfo = deviceInfo != null ? sanitize(deviceInfo) : "Unavailable";
+        String safeAppInfo = appInfo != null ? sanitize(appInfo) : "Unavailable";
+        String safeThreadName = threadName != null ? sanitize(threadName) : "unknown";
+        String safeStackTrace = stackTrace != null ? sanitize(stackTrace) : "Unavailable";
         StringBuilder report = new StringBuilder();
         report.append("--- Device Info ---\n").append(safeDeviceInfo).append("\n\n");
         report.append("--- App Info ---\n").append(safeAppInfo).append("\n\n");
@@ -140,6 +181,10 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
     }
 
     static File saveCrashReport(Context context, Throwable throwable) throws IOException {
+        return saveCrashReport(context, Thread.currentThread(), throwable);
+    }
+
+    static File saveCrashReport(Context context, Thread thread, Throwable throwable) throws IOException {
         String stackTrace;
         try {
             stackTrace = Log.getStackTraceString(throwable);
@@ -148,7 +193,7 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         }
         String threadName;
         try {
-            threadName = Thread.currentThread().getName();
+            threadName = thread != null ? thread.getName() : Thread.currentThread().getName();
         } catch (Throwable ignored) {
             threadName = "unknown";
         }
@@ -160,7 +205,7 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         }
         String timestamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US)
                 .format(new Date());
-        File destination = new File(directory, "piko-crash-" + timestamp + ".txt");
+        File destination = new File(directory, "x-enhanced-crash-" + timestamp + ".txt");
         writeBytes(destination, report.getBytes(StandardCharsets.UTF_8));
         crashPrefs(context).edit().putString(KEY_PENDING_CRASH, destination.getAbsolutePath()).commit();
         return destination;
@@ -213,14 +258,20 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         String text = shareText(report);
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("text/plain");
-        share.putExtra(Intent.EXTRA_SUBJECT, "Piko crash log: " + report.getName());
+        share.putExtra(Intent.EXTRA_SUBJECT, "X Enhanced crash log: " + report.getName());
         share.putExtra(Intent.EXTRA_TEXT, text != null ? text : report.getName());
         Intent chooser = Intent.createChooser(share, "Share crash log");
         return PendingIntent.getActivity(context, 1, chooser, pendingIntentFlags());
     }
 
     static String shareText(File report) {
-        return readBounded(report, MAX_SHARE_CHARS);
+        String raw = readBounded(report, MAX_SHARE_CHARS);
+        return raw == null ? null : sanitize(raw);
+    }
+
+    static String readSanitizedBounded(File report, int maxChars) {
+        String raw = readBounded(report, maxChars);
+        return raw == null ? null : sanitize(raw);
     }
 
     private static int pendingIntentFlags() {
@@ -237,7 +288,7 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
      * and reaches this handler as an uncaught throwable.
      */
     public static void testCrash(String source) {
-        throw new AssertionError("Piko requested test crash" + (source != null ? ": " + source : ""));
+        throw new AssertionError("X Enhanced requested test crash" + (source != null ? ": " + source : ""));
     }
 
     static void showToast(Context context, String message) {
@@ -259,18 +310,22 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
     }
 
     private static void showPendingCrash(Context context) {
-        pruneOldFiles(context);
         SharedPreferences prefs = crashPrefs(context);
         File pending = fileIfExists(prefs.getString(KEY_PENDING_CRASH, null));
         if (pending == null) return;
         prefs.edit().remove(KEY_PENDING_CRASH).apply();
-        try {
-            exportToDownloads(context, pending);
-        } catch (Throwable ignored) {
-        }
-        showToast(context, "Piko crash detected, log saved: " + pending.getName());
+        showToast(context, "X Enhanced crash detected, log saved: " + pending.getName());
         try {
             showCrashNotification(context, pending);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void pruneOldFilesAsync(Context context) {
+        try {
+            Thread pruner = new Thread(() -> pruneOldFiles(context), "piko-newx-crash-prune");
+            pruner.setDaemon(true);
+            pruner.start();
         } catch (Throwable ignored) {
         }
     }
@@ -287,9 +342,9 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         } else {
             builder = new Notification.Builder(context);
         }
-        String preview = readBounded(report, 512);
+        String preview = readSanitizedBounded(report, 512);
         builder.setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle("Piko crash detected")
+                .setContentTitle("X Enhanced crash detected")
                 .setContentText("Crash log saved: " + report.getName())
                 .setStyle(new Notification.BigTextStyle().bigText(
                         preview != null ? preview : report.getName()))
@@ -334,12 +389,12 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         try {
             manager.createNotificationChannel(new NotificationChannel(
-                    CHANNEL_ID, "Piko crash logs", NotificationManager.IMPORTANCE_HIGH));
+                    CHANNEL_ID, "X Enhanced crash logs", NotificationManager.IMPORTANCE_HIGH));
         } catch (Throwable ignored) {
         }
     }
 
-    private static String collectDeviceInfo() {
+    static String collectDeviceInfo() {
         try {
             return "Brand: " + Build.BRAND + "\n"
                     + "Model: " + Build.MODEL + "\n"
@@ -350,7 +405,7 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         }
     }
 
-    private static String collectAppInfo(Context context) {
+    static String collectAppInfo(Context context) {
         try {
             PackageManager manager = context.getPackageManager();
             PackageInfo info = manager.getPackageInfo(context.getPackageName(), 0);
@@ -369,49 +424,20 @@ public final class NewXCrashHandler implements Thread.UncaughtExceptionHandler {
         }
     }
 
-    private static void exportToDownloads(Context context, File report) throws IOException {
-        String content = readBounded(report, MAX_REPORT_CHARS);
-        if (content == null) throw new IOException("Could not read crash report");
-        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportWithMediaStore(context, report.getName(), bytes);
-            return;
-        }
-        File downloads = android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS);
-        if (!downloads.isDirectory() && !downloads.mkdirs()) {
-            throw new IOException("Could not create Downloads directory");
-        }
-        writeBytes(new File(downloads, report.getName()), bytes);
-    }
-
-    private static void exportWithMediaStore(Context context, String fileName, byte[] bytes)
-            throws IOException {
-        android.content.ContentResolver resolver = context.getContentResolver();
-        android.net.Uri collection = android.provider.MediaStore.Downloads
-                .getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
-        android.content.ContentValues values = new android.content.ContentValues();
-        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
-        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                android.os.Environment.DIRECTORY_DOWNLOADS + "/");
-        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
-        android.net.Uri destination = resolver.insert(collection, values);
-        if (destination == null) throw new IOException("Could not create MediaStore download");
+    /** Returns saved crash report files ordered newest-first. */
+    static List<File> listCrashFiles(Context context) {
+        if (context == null) return Collections.emptyList();
         try {
-            try (OutputStream output = resolver.openOutputStream(destination, "w")) {
-                if (output == null) throw new IOException("Could not open MediaStore download");
-                output.write(bytes);
+            File[] files = crashDirectory(context).listFiles();
+            if (files == null || files.length == 0) return Collections.emptyList();
+            Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+            List<File> result = new ArrayList<>(files.length);
+            for (File file : files) {
+                if (file.isFile()) result.add(file);
             }
-            android.content.ContentValues completed = new android.content.ContentValues();
-            completed.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
-            resolver.update(destination, completed, null, null);
-        } catch (IOException | RuntimeException exception) {
-            try {
-                resolver.delete(destination, null, null);
-            } catch (Throwable ignored) {
-            }
-            throw exception;
+            return result;
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
         }
     }
 

@@ -8,8 +8,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -38,11 +39,17 @@ public final class MediaDiskCache {
     // Fresh tmp files may belong to a concurrent writer, so trims only reap stale ones
     // while startup cleanup reaps all (no writers are running yet).
     private static final long STALE_TMP_AGE_MILLIS = 60_000L;
+    private static final int WRITES_PER_STALE_TMP_SWEEP = 32;
+    private static final int MAX_TRACKED_DIRS = 16;
 
     private static final AtomicLong EVICTED_ENTRIES = new AtomicLong();
     private static final AtomicLong EVICTED_BYTES = new AtomicLong();
 
     private static final Object LOCK = new Object();
+    // Cached committed total bytes per cache directory to avoid rescanning the full
+    // directory on every thumbnail write. Guarded by LOCK.
+    private static final Map<String, Long> CACHED_TOTAL_BYTES = new HashMap<>();
+    private static final Map<String, Integer> WRITES_SINCE_SWEEP = new HashMap<>();
 
     private MediaDiskCache() {
     }
@@ -90,7 +97,9 @@ public final class MediaDiskCache {
                 if (!file.isFile() || !file.exists()) return null;
                 long length = file.length();
                 if (length <= 0 || length > MAX_READ_BYTES) {
-                    tryDelete(file);
+                    if (tryDelete(file) && length > 0) {
+                        adjustCachedTotalLocked(dir, -length);
+                    }
                     return null;
                 }
                 try {
@@ -141,7 +150,7 @@ public final class MediaDiskCache {
         } catch (SecurityException e) {
             return false;
         }
-        File tmp;
+        File tmp = null;
         try {
             String tmpName = base + "-" + Thread.currentThread().getId()
                     + "-" + System.nanoTime() + TMP_SUFFIX;
@@ -149,17 +158,15 @@ public final class MediaDiskCache {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(data);
                 out.flush();
-                try {
-                    out.getFD().sync();
-                } catch (IOException ignored) {
-                }
             }
         } catch (IOException | RuntimeException e) {
+            if (tmp != null) tryDelete(tmp);
             return false;
         }
         synchronized (LOCK) {
             try {
                 File dst = new File(dir, base);
+                long previousLength = dst.isFile() ? Math.max(0L, dst.length()) : 0L;
                 if (dst.exists()) {
                     if (!tmp.renameTo(dst)) {
                         tryDelete(dst);
@@ -176,7 +183,25 @@ public final class MediaDiskCache {
                     dst.setLastModified(System.currentTimeMillis());
                 } catch (RuntimeException ignored) {
                 }
-                trimLocked(dir);
+                String key = dirKey(dir);
+                Long knownTotal = CACHED_TOTAL_BYTES.get(key);
+                if (knownTotal == null) {
+                    trimLocked(dir);
+                    WRITES_SINCE_SWEEP.put(key, 0);
+                } else {
+                    long updatedTotal = Math.max(0L, knownTotal - previousLength + data.length);
+                    putCachedTotalLocked(dir, updatedTotal);
+                    int writes = WRITES_SINCE_SWEEP.getOrDefault(key, 0) + 1;
+                    if (updatedTotal > MAX_DISK_CACHE_BYTES) {
+                        trimLocked(dir);
+                        WRITES_SINCE_SWEEP.put(key, 0);
+                    } else if (writes >= WRITES_PER_STALE_TMP_SWEEP) {
+                        deleteStaleTmpFilesLocked(dir);
+                        WRITES_SINCE_SWEEP.put(key, 0);
+                    } else {
+                        WRITES_SINCE_SWEEP.put(key, writes);
+                    }
+                }
                 return true;
             } catch (RuntimeException e) {
                 tryDelete(tmp);
@@ -191,7 +216,14 @@ public final class MediaDiskCache {
         File file = fileForKey(dir, key);
         if (file == null) return;
         synchronized (LOCK) {
-            tryDelete(file);
+            long length = 0L;
+            try {
+                if (file.isFile()) length = Math.max(0L, file.length());
+            } catch (SecurityException ignored) {
+            }
+            if (tryDelete(file) && length > 0L) {
+                adjustCachedTotalLocked(dir, -length);
+            }
         }
     }
 
@@ -217,7 +249,6 @@ public final class MediaDiskCache {
         synchronized (LOCK) {
             try {
                 deleteTmpFilesLocked(dir);
-                deleteZeroByteLocked(dir);
                 trimLocked(dir);
             } catch (RuntimeException ignored) {
             }
@@ -301,6 +332,7 @@ public final class MediaDiskCache {
                     } catch (RuntimeException ignored) {
                     }
                 }
+                putCachedTotalLocked(dir, total);
             } catch (RuntimeException ignored) {
             }
         }
@@ -327,6 +359,8 @@ public final class MediaDiskCache {
                 }
             } catch (RuntimeException ignored) {
             }
+            putCachedTotalLocked(dir, 0L);
+            WRITES_SINCE_SWEEP.put(dirKey(dir), 0);
         }
         return deleted;
     }
@@ -346,6 +380,7 @@ public final class MediaDiskCache {
                     } catch (SecurityException ignored) {
                     }
                 }
+                putCachedTotalLocked(dir, total);
                 return total;
             } catch (SecurityException e) {
                 return 0L;
@@ -386,14 +421,27 @@ public final class MediaDiskCache {
     }
 
     private static void trimLocked(File dir) {
-        deleteStaleTmpFilesLocked(dir);
-        File[] files = dir.listFiles();
-        if (files == null) return;
+        File[] files;
+        try {
+            files = dir.listFiles();
+        } catch (SecurityException e) {
+            return;
+        }
+        if (files == null) {
+            putCachedTotalLocked(dir, 0L);
+            return;
+        }
+        long now = System.currentTimeMillis();
         List<File> committed = new ArrayList<>();
         long total = 0L;
         for (File file : files) {
-            if (file == null || isTmpFile(file)) continue;
+            if (file == null) continue;
             try {
+                if (isTmpFile(file)) {
+                    long age = now - file.lastModified();
+                    if (age >= STALE_TMP_AGE_MILLIS) tryDelete(file);
+                    continue;
+                }
                 if (!file.isFile()) continue;
                 long length = file.length();
                 if (length <= 0) {
@@ -402,36 +450,86 @@ public final class MediaDiskCache {
                 }
                 committed.add(file);
                 total += length;
-            } catch (SecurityException ignored) {
+            } catch (RuntimeException ignored) {
             }
         }
-        if (total <= MAX_DISK_CACHE_BYTES) return;
-        sortOldestFirst(committed);
-        for (File victim : committed) {
-            if (total <= MAX_DISK_CACHE_BYTES) break;
-            try {
-                long length = victim.length();
-                if (tryDelete(victim)) {
-                    total -= Math.max(0L, length);
-                    EVICTED_ENTRIES.incrementAndGet();
-                    EVICTED_BYTES.addAndGet(Math.max(0L, length));
+        if (total > MAX_DISK_CACHE_BYTES) {
+            sortOldestFirst(committed);
+            for (File victim : committed) {
+                if (total <= MAX_DISK_CACHE_BYTES) break;
+                try {
+                    long length = victim.length();
+                    if (tryDelete(victim)) {
+                        total = Math.max(0L, total - Math.max(0L, length));
+                        EVICTED_ENTRIES.incrementAndGet();
+                        EVICTED_BYTES.addAndGet(Math.max(0L, length));
+                    }
+                } catch (SecurityException ignored) {
                 }
-            } catch (SecurityException ignored) {
             }
+        }
+        putCachedTotalLocked(dir, total);
+    }
+
+    private static String dirKey(File dir) {
+        return dir.getAbsolutePath();
+    }
+
+    private static void putCachedTotalLocked(File dir, long totalBytes) {
+        if (CACHED_TOTAL_BYTES.size() >= MAX_TRACKED_DIRS && !CACHED_TOTAL_BYTES.containsKey(dirKey(dir))) {
+            CACHED_TOTAL_BYTES.clear();
+            WRITES_SINCE_SWEEP.clear();
+        }
+        CACHED_TOTAL_BYTES.put(dirKey(dir), Math.max(0L, totalBytes));
+    }
+
+    private static void adjustCachedTotalLocked(File dir, long deltaBytes) {
+        String key = dirKey(dir);
+        Long known = CACHED_TOTAL_BYTES.get(key);
+        if (known != null) {
+            CACHED_TOTAL_BYTES.put(key, Math.max(0L, known + deltaBytes));
+        }
+    }
+
+    private static final class SortEntry {
+        final File file;
+        final long lastModified;
+        final String name;
+
+        SortEntry(File file, long lastModified, String name) {
+            this.file = file;
+            this.lastModified = lastModified;
+            this.name = name;
         }
     }
 
     private static void sortOldestFirst(List<File> files) {
+        if (files.size() <= 1) return;
         try {
-            files.sort(new Comparator<File>() {
-                @Override
-                public int compare(File a, File b) {
-                    long diff = a.lastModified() - b.lastModified();
-                    if (diff < 0) return -1;
-                    if (diff > 0) return 1;
-                    return a.getName().compareTo(b.getName());
+            // Snapshot lastModified() and name once before sorting so concurrent timestamp
+            // updates cannot violate TimSort's comparator contract.
+            List<SortEntry> entries = new ArrayList<>(files.size());
+            for (File file : files) {
+                long modified = 0L;
+                String name = "";
+                try {
+                    modified = file.lastModified();
+                } catch (RuntimeException ignored) {
                 }
+                try {
+                    String n = file.getName();
+                    if (n != null) name = n;
+                } catch (RuntimeException ignored) {
+                }
+                entries.add(new SortEntry(file, modified, name));
+            }
+            entries.sort((a, b) -> {
+                int cmp = Long.compare(a.lastModified, b.lastModified);
+                return cmp != 0 ? cmp : a.name.compareTo(b.name);
             });
+            for (int i = 0; i < entries.size(); i++) {
+                files.set(i, entries.get(i).file);
+            }
         } catch (RuntimeException ignored) {
         }
     }
@@ -466,23 +564,6 @@ public final class MediaDiskCache {
         for (File file : files) {
             if (file == null || !isTmpFile(file)) continue;
             tryDelete(file);
-        }
-    }
-
-    private static void deleteZeroByteLocked(File dir) {
-        File[] files;
-        try {
-            files = dir.listFiles();
-        } catch (SecurityException e) {
-            return;
-        }
-        if (files == null) return;
-        for (File file : files) {
-            if (file == null || isTmpFile(file)) continue;
-            try {
-                if (file.isFile() && file.length() <= 0) tryDelete(file);
-            } catch (SecurityException ignored) {
-            }
         }
     }
 

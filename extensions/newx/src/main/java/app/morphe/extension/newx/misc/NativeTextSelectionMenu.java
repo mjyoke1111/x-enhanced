@@ -7,27 +7,51 @@
 package app.morphe.extension.newx.misc;
 
 import android.app.Activity;
+import android.app.SearchManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
+import android.net.Uri;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
+import androidx.annotation.Nullable;
+
+import java.io.UnsupportedEncodingException;
 import java.lang.ref.WeakReference;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import app.morphe.extension.crimera.settings.SettingsRegistry;
+import app.morphe.extension.crimera.settings.SettingsUi;
+import app.morphe.extension.crimera.settings.SettingsValueValidator;
+import app.morphe.extension.crimera.theme.PikoTheme;
+import app.morphe.extension.crimera.ui.ButtonView;
+import app.morphe.extension.crimera.ui.TrayView;
 import app.morphe.extension.newx.settings.NewXLogger;
+import app.morphe.extension.newx.translation.GoogleProvider;
+import app.morphe.extension.newx.translation.TranslationProvider;
+import app.morphe.extension.newx.translation.TranslationResult;
+import app.morphe.extension.newx.translation.TranslatorConfig;
+import app.morphe.extension.newx.utils.NewXUtils;
+import app.morphe.extension.shared.StringRef;
+import app.morphe.extension.shared.Utils;
 
 /**
  * Enhances Jetpack Compose's native floating {@link ActionMode} text selection menu to match
@@ -47,8 +71,27 @@ import app.morphe.extension.newx.settings.NewXLogger;
 public final class NativeTextSelectionMenu {
     private static final String NATIVE_TEXT_SELECTION_MENU =
             "newx.post_actions_media.native_text_selection_menu";
+    private static final String SEARCH_ENGINE_SETTING =
+            "newx.post_actions_media.text_selection_search_engine";
+    private static final String SEARCH_CUSTOM_URL_SETTING =
+            "newx.post_actions_media.text_selection_search_custom_url";
+    private static final String TEXT_SELECTION_TRANSLATE_SETTING =
+            "newx.post_actions_media.text_selection_translate";
+
+    static final String SEARCH_ENGINE_SYSTEM = "system";
+    static final String SEARCH_ENGINE_GOOGLE = "google";
+    static final String SEARCH_ENGINE_DUCKDUCKGO = "duckduckgo";
+    static final String SEARCH_ENGINE_PERPLEXITY = "perplexity";
+    static final String SEARCH_ENGINE_KAGI = "kagi";
+    static final String SEARCH_ENGINE_X = "x_search";
+    static final String SEARCH_ENGINE_CUSTOM = "custom";
+
     private static final String TEXT_PLAIN_MIME_TYPE = "text/plain";
     private static final int MENU_ITEM_ORDER_SHARE = 5;
+    private static final int MENU_ITEM_ID_WEB_SEARCH = 0x57454253;
+    private static final int MENU_ITEM_ORDER_WEB_SEARCH = 6;
+    private static final int MENU_ITEM_ID_TRANSLATE = 0x5452414E;
+    private static final int MENU_ITEM_ORDER_TRANSLATE = 7;
     private static final int MENU_ITEM_ORDER_SAMSUNG_TRANSLATE = 16;
     private static final int MENU_ITEM_ORDER_PROCESS_TEXT_START = 100;
     private static final int MENU_ITEM_ORDER_MANAGE_APPS = 1000;
@@ -57,10 +100,13 @@ public final class NativeTextSelectionMenu {
     private static final String SAMSUNG_TRANSLATOR_PACKAGE = "com.sec.android.app.translator";
     private static final String GOOGLE_TRANSLATE_PACKAGE = "com.google.android.apps.translate";
     private static final String SAMSUNG_MANAGE_APPS_RESOLVE_INFO_EXTRA = "resolveInfo";
-    private static final ComponentName SAMSUNG_MANAGE_APPS_COMPONENT = new ComponentName(
-            "com.android.settings",
-            "com.samsung.android.settings.display.SecProcessTextManageAppsFragment"
-    );
+    private static final String SAMSUNG_MANAGE_APPS_PACKAGE = "com.android.settings";
+    private static final String SAMSUNG_MANAGE_APPS_CLASS =
+            "com.samsung.android.settings.display.SecProcessTextManageAppsFragment";
+
+    private static ComponentName samsungManageAppsComponent() {
+        return new ComponentName(SAMSUNG_MANAGE_APPS_PACKAGE, SAMSUNG_MANAGE_APPS_CLASS);
+    }
 
     private static volatile SelectionSnapshot currentSelection;
 
@@ -127,6 +173,8 @@ public final class NativeTextSelectionMenu {
             PackageManager pm = context.getPackageManager();
             boolean samsungManageApps = pm != null && isSamsungManageAppsSupported(pm);
             addShareMenuItem(context, mode, menu, snapshot.selectedText);
+            addWebSearchMenuItem(context, mode, menu, snapshot.selectedText);
+            addTranslateMenuItem(context, mode, menu, snapshot.selectedText);
             if (pm != null) {
                 addProcessTextMenuItems(
                         context,
@@ -223,6 +271,279 @@ public final class NativeTextSelectionMenu {
         });
     }
 
+    static String normalizeWebSearchQuery(String selectedText) {
+        if (selectedText == null) return null;
+        String trimmed = selectedText.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    static boolean isValidCustomSearchUrl(@Nullable String input) {
+        if (input == null) return true;
+        String trimmed = input.trim();
+        if (trimmed.isEmpty()) return true;
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false;
+        if (!trimmed.contains("%s")) return false;
+        try {
+            URI uri = new URI(trimmed.replace("%s", "query"));
+            return uri.getHost() != null && !uri.getHost().isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Builds the browser search URL for the chosen search engine (or Google fallback). */
+    @Nullable
+    static String buildSearchUrl(
+            @Nullable String engine,
+            @Nullable String customUrlTemplate,
+            @Nullable String selectedText
+    ) {
+        String query = normalizeWebSearchQuery(selectedText);
+        if (query == null) return null;
+        String encoded = encodeQueryParam(query);
+        String resolvedEngine = engine == null ? SEARCH_ENGINE_SYSTEM : engine;
+        return switch (resolvedEngine) {
+            case SEARCH_ENGINE_DUCKDUCKGO -> "https://duckduckgo.com/?q=" + encoded;
+            case SEARCH_ENGINE_PERPLEXITY -> "https://www.perplexity.ai/search?q=" + encoded;
+            case SEARCH_ENGINE_KAGI -> "https://kagi.com/search?q=" + encoded;
+            case SEARCH_ENGINE_X -> "https://x.com/search?q=" + encoded;
+            case SEARCH_ENGINE_CUSTOM -> {
+                String template = customUrlTemplate == null ? "" : customUrlTemplate.trim();
+                if (!template.isEmpty() && isValidCustomSearchUrl(template)) {
+                    yield template.replace("%s", encoded);
+                }
+                yield "https://www.google.com/search?q=" + encoded;
+            }
+            default -> "https://www.google.com/search?q=" + encoded;
+        };
+    }
+
+    private static String encodeQueryParam(String query) {
+        try {
+            return URLEncoder.encode(query, StandardCharsets.UTF_8.name());
+        } catch (UnsupportedEncodingException impossible) {
+            throw new IllegalStateException("UTF-8 is unavailable", impossible);
+        }
+    }
+
+    static Intent createWebSearchIntent(String selectedText) {
+        String query = normalizeWebSearchQuery(selectedText);
+        if (query == null) return null;
+        return new Intent(Intent.ACTION_WEB_SEARCH)
+                .putExtra(SearchManager.QUERY, query);
+    }
+
+    @Nullable
+    static Intent createWebSearchIntent(
+            @Nullable String engine,
+            @Nullable String customUrlTemplate,
+            @Nullable String selectedText
+    ) {
+        String query = normalizeWebSearchQuery(selectedText);
+        if (query == null) return null;
+        if (engine == null || engine.isEmpty() || SEARCH_ENGINE_SYSTEM.equals(engine)) {
+            return createWebSearchIntent(query);
+        }
+        String url = buildSearchUrl(engine, customUrlTemplate, query);
+        if (url == null) return null;
+        return new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+    }
+
+    @Nullable
+    static Intent createBrowserSearchFallbackIntent(String selectedText) {
+        String url = buildSearchUrl(SEARCH_ENGINE_GOOGLE, "", selectedText);
+        if (url == null) return null;
+        return new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+    }
+
+    private static void launchWebSearch(Context context, String query) {
+        String engine = SettingsRegistry.getStringOrDefault(SEARCH_ENGINE_SETTING, SEARCH_ENGINE_SYSTEM);
+        String customUrl = SettingsRegistry.getStringOrDefault(SEARCH_CUSTOM_URL_SETTING, "");
+        if (engine == null || engine.isEmpty() || SEARCH_ENGINE_SYSTEM.equals(engine)) {
+            Intent systemSearch = createWebSearchIntent(query);
+            if (systemSearch != null && tryStartActivity(context, systemSearch)) {
+                return;
+            }
+            // De-Googled devices (GrapheneOS/LineageOS) often lack an ACTION_WEB_SEARCH handler.
+            Intent browserFallback = createBrowserSearchFallbackIntent(query);
+            if (browserFallback != null) {
+                startActivitySafely(context, browserFallback);
+            }
+            return;
+        }
+        Intent search = createWebSearchIntent(engine, customUrl, query);
+        if (search != null) startActivitySafely(context, search);
+    }
+
+    private static void addWebSearchMenuItem(
+            Context context,
+            ActionMode mode,
+            Menu menu,
+            String selectedText
+    ) {
+        String query = normalizeWebSearchQuery(selectedText);
+        if (query == null || menu.findItem(MENU_ITEM_ID_WEB_SEARCH) != null) return;
+        CharSequence title = resolveSystemString(context, "websearch", "Web search");
+        for (int index = 0; index < menu.size(); index++) {
+            MenuItem existing = menu.getItem(index);
+            if (existing != null && TextUtils.equals(title, existing.getTitle())) return;
+        }
+        MenuItem item = menu.add(
+                Menu.NONE,
+                MENU_ITEM_ID_WEB_SEARCH,
+                MENU_ITEM_ORDER_WEB_SEARCH,
+                title
+        );
+        item.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        item.setOnMenuItemClickListener(clicked -> {
+            launchWebSearch(context, query);
+            mode.finish();
+            return true;
+        });
+    }
+
+    private static void addTranslateMenuItem(
+            Context context,
+            ActionMode mode,
+            Menu menu,
+            String selectedText
+    ) {
+        if (!SettingsRegistry.getBooleanOrDefault(TEXT_SELECTION_TRANSLATE_SETTING, true)) return;
+        String query = normalizeWebSearchQuery(selectedText);
+        if (query == null || menu.findItem(MENU_ITEM_ID_TRANSLATE) != null) return;
+
+        CharSequence title = strOrFallback("piko_newx_text_selection_translate_action", "Translate");
+        MenuItem item = menu.add(
+                Menu.NONE,
+                MENU_ITEM_ID_TRANSLATE,
+                MENU_ITEM_ORDER_TRANSLATE,
+                title
+        );
+        item.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        item.setOnMenuItemClickListener(clicked -> {
+            mode.finish();
+            Activity activity = NewXUtils.findUsableActivity(context);
+            if (activity != null) {
+                NewXUtils.runOnUiThread(() -> showSelectionTranslateSheet(activity, query));
+            }
+            return true;
+        });
+    }
+
+    private static void showSelectionTranslateSheet(Activity activity, String selectedText) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+
+        TranslationProvider provider = resolveSelectionTextProvider();
+        String providerName = provider.displayName();
+        String target = TranslatorConfig.shared().resolvedTargetLanguage();
+
+        TrayView sheet = new TrayView(activity);
+        sheet.setTitle(strOrFallback("piko_newx_translation_sheet_title", "Translation"));
+        sheet.setSubtitle(strOrFallback("piko_newx_translation_sheet_translating", "Translating\u2026"));
+
+        TextView body = SettingsUi.titleText(activity);
+        body.setText(selectedText);
+        body.setTextIsSelectable(true);
+        int inset = PikoTheme.dpToPx(activity, 24f);
+        body.setPadding(inset, PikoTheme.dpToPx(activity, 12f), inset, 0);
+
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(body, new LinearLayout.LayoutParams(-1, -2));
+        sheet.setScrollableBodyView(content);
+
+        String[] translatedText = new String[1];
+        ButtonView copy = SettingsUi.sheetButton(
+                activity,
+                strOrFallback("piko_newx_translation_sheet_copy", "Copy translation")
+        );
+        copy.setEnabled(false);
+        copy.setOnClickListener(ignored -> {
+            String value = translatedText[0];
+            if (value == null) return;
+            ClipboardManager clipboard =
+                    (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) return;
+            clipboard.setPrimaryClip(ClipData.newPlainText(
+                    strOrFallback("piko_newx_translation_sheet_title", "Translation"),
+                    value
+            ));
+            Utils.showToastShort(strOrFallback("piko_newx_translation_sheet_copied", "Copied translation"));
+        });
+        sheet.addButton(copy);
+        sheet.show();
+
+        Thread worker = new Thread(() -> {
+            try {
+                TranslationResult result = provider.translateText(selectedText, null, target);
+                NewXUtils.runOnUiThread(() -> {
+                    if (!sheet.isShowing()) return;
+                    translatedText[0] = result.text;
+                    body.setText(result.text);
+                    sheet.setSubtitle(selectionTranslationSubtitle(providerName, result.sourceLanguage, target));
+                    copy.setEnabled(true);
+                });
+            } catch (Exception exception) {
+                NewXLogger.printException(() -> "Selected text translation failed", exception);
+                NewXUtils.runOnUiThread(() -> {
+                    if (sheet.isShowing()) {
+                        sheet.setSubtitle(strOrFallback(
+                                "piko_newx_translation_sheet_failed",
+                                "Could not translate this text. Check your connection and try again."
+                        ));
+                    }
+                });
+            }
+        }, "Piko-Selection-Translate");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static TranslationProvider resolveSelectionTextProvider() {
+        TranslationProvider selected = TranslatorConfig.shared().selected();
+        if (selected != null && selected.supportsText()) return selected;
+        return new GoogleProvider();
+    }
+
+    private static String selectionTranslationSubtitle(
+            String providerName,
+            @Nullable String sourceLanguage,
+            String targetLanguage
+    ) {
+        if (sourceLanguage == null || sourceLanguage.isEmpty()) {
+            return strOrFallback("piko_newx_translation_sheet_by", "Translated by %1$s", providerName);
+        }
+        String srcName = displayLanguageName(sourceLanguage);
+        String dstName = displayLanguageName(targetLanguage);
+        return srcName + " \u2192 " + dstName + " \u00b7 " + providerName;
+    }
+
+    private static String displayLanguageName(String languageTag) {
+        String displayName = Locale.forLanguageTag(languageTag).getDisplayLanguage(Locale.getDefault());
+        return displayName == null || displayName.isEmpty() ? languageTag : displayName;
+    }
+
+    private static String strOrFallback(String key, String fallback, Object... args) {
+        try {
+            String value = args.length == 0 ? StringRef.str(key) : StringRef.str(key, args);
+            if (value != null && !value.isEmpty() && !value.equals(key)) return value;
+        } catch (RuntimeException ignored) {
+        }
+        return args.length == 0 ? fallback : String.format(Locale.getDefault(), fallback, args);
+    }
+
+    public static final class CustomSearchUrlValidator implements SettingsValueValidator {
+        @Override
+        @Nullable
+        public String errorMessage(String value) {
+            if (isValidCustomSearchUrl(value)) return null;
+            return strOrFallback(
+                    "piko_newx_text_selection_search_custom_url_invalid",
+                    "Enter a valid http(s) URL containing %s"
+            );
+        }
+    }
+
     private static void addManageAppsMenuItem(
             Context context,
             PackageManager pm,
@@ -248,7 +569,7 @@ public final class NativeTextSelectionMenu {
             List<ResolveInfo> allHandlers = pm.queryIntentActivities(processTextQuery, 0);
             String resolveInfoStr = allHandlers != null ? allHandlers.toString() : "";
             Intent manageIntent = new Intent()
-                    .setComponent(SAMSUNG_MANAGE_APPS_COMPONENT)
+                    .setComponent(samsungManageAppsComponent())
                     .putExtra(SAMSUNG_MANAGE_APPS_RESOLVE_INFO_EXTRA, resolveInfoStr);
             startActivitySafely(context, manageIntent);
             mode.finish();
@@ -327,7 +648,7 @@ public final class NativeTextSelectionMenu {
     private static boolean isSamsungManageAppsSupported(PackageManager pm) {
         try {
             ResolveInfo resolved = pm.resolveActivity(
-                    new Intent().setComponent(SAMSUNG_MANAGE_APPS_COMPONENT),
+                    new Intent().setComponent(samsungManageAppsComponent()),
                     0
             );
             return resolved != null
@@ -409,6 +730,26 @@ public final class NativeTextSelectionMenu {
         return fallback;
     }
 
+    private static boolean tryStartActivity(Context context, Intent intent) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            if (pm != null && intent.resolveActivity(pm) == null) {
+                return false;
+            }
+            Activity activity = findActivity(context);
+            if (activity != null) {
+                activity.startActivity(intent);
+            } else {
+                Intent taskIntent = new Intent(intent);
+                taskIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(taskIntent);
+            }
+            return true;
+        } catch (ActivityNotFoundException | SecurityException exception) {
+            return false;
+        }
+    }
+
     private static void startActivitySafely(Context context, Intent intent) {
         try {
             Activity activity = findActivity(context);
@@ -428,11 +769,6 @@ public final class NativeTextSelectionMenu {
     }
 
     private static Activity findActivity(Context context) {
-        Context current = context;
-        while (current instanceof ContextWrapper) {
-            if (current instanceof Activity) return (Activity) current;
-            current = ((ContextWrapper) current).getBaseContext();
-        }
-        return null;
+        return NewXUtils.findActivity(context);
     }
 }

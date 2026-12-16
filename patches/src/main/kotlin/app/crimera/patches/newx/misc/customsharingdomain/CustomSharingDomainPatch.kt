@@ -3,7 +3,9 @@ package app.crimera.patches.newx.misc.customsharingdomain
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.settings.Categories
+import app.crimera.patches.newx.settings.newXSingleChoice
 import app.crimera.patches.newx.settings.newXTextInput
+import app.crimera.patches.settings.choice
 import app.crimera.patches.settings.settingStrings
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.bytecode.Block
@@ -259,6 +261,22 @@ val newXCustomSharingDomainPatch =
             order = 500,
             defaultValue = "",
             validatorClassDescriptor = CUSTOM_DOMAIN_VALIDATOR_DESCRIPTOR,
+        )
+
+        newXSingleChoice(
+            id = "newx.links.custom_sharing_domain_preset",
+            category = Categories.LINKS,
+            strings = settingStrings("piko_newx_custom_sharing_domain_preset"),
+            order = 540,
+            defaultValue = "custom",
+            options =
+                listOf(
+                    choice("custom", "piko_newx_custom_sharing_domain_preset_custom"),
+                    choice("fxtwitter.com", "piko_newx_custom_sharing_domain_preset_fxtwitter"),
+                    choice("vxtwitter.com", "piko_newx_custom_sharing_domain_preset_vxtwitter"),
+                    choice("fixupx.com", "piko_newx_custom_sharing_domain_preset_fixupx"),
+                    choice("xcancel.com", "piko_newx_custom_sharing_domain_preset_xcancel"),
+                ),
         )
 
         dependsOn(newXSharedUrlRewritePatch)

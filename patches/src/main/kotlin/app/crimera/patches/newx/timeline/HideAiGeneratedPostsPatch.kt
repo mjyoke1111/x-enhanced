@@ -5,11 +5,14 @@ import app.crimera.patches.newx.settings.Categories
 import app.crimera.patches.settings.choice
 import app.crimera.patches.settings.multiChoice
 import app.crimera.patches.newx.models.ModelFieldAccessor
+import app.crimera.patches.newx.models.fieldForBooleanToStringLabel
+import app.crimera.patches.newx.models.fieldForToStringLabel
 import app.crimera.patches.newx.models.resolvedNewXPostModels
 import app.crimera.patches.newx.models.resolveFieldAccessor
 import app.crimera.patches.newx.models.resolvedNewXTimelineModels
 import app.crimera.patches.newx.models.newXPostModelResolutionPatch
 import app.crimera.patches.newx.models.newXTimelineModelAdapterPatch
+import app.crimera.patches.newx.timeline.postfilter.fieldForToStringLabelViaBuilderHelper
 import app.crimera.patches.settings.settingStrings
 import app.crimera.patches.newx.settings.newXSettings
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
@@ -19,19 +22,16 @@ import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.patches.common.scopedMatchAll
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.Match
-import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.AccessFlags
 import app.morphe.util.cloneMutable
-import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.numberOfParameterRegisters
 import app.morphe.patcher.util.p0Register
-import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 
 @Suppress("unused")
 val newXHideAiGeneratedPostsPatch =
@@ -71,9 +71,16 @@ val newXHideAiGeneratedPostsPatch =
 
 private const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 private const val CONTENT_DISCLOSURE_HELPER = "getContentDisclosure"
+private const val WRAPPER_CONTENT_DISCLOSURE_HELPER = "getWrapperContentDisclosure"
+private const val QUOTED_CONTENT_DISCLOSURE_HELPER = "getQuotedContentDisclosure"
 private const val HAS_AI_DISCLOSURE_HELPER = "hasAiGeneratedDisclosure"
 private const val SOURCE_HELPER = "getAiDetectionSource"
 private const val NO_CONTEXTUAL_POST_RESULT_LABEL = "piko_newx_no_contextual_post_result"
+private const val USE_DIRECT_CANONICAL_LABEL = "piko_newx_ai_use_direct_canonical"
+private const val HAVE_CANONICAL_LABEL = "piko_newx_ai_have_canonical"
+private const val CHECK_DIRECT_QUOTED_LABEL = "piko_newx_ai_check_direct_quoted"
+private const val CHECK_QUOTED_TYPE_LABEL = "piko_newx_ai_check_quoted_type"
+private const val DISCLOSURE_NULL_LABEL = "piko_newx_ai_disclosure_null"
 
 private object ContentDisclosureModelFingerprint : Fingerprint(
     definingClass = "Lcom/x/models/",
@@ -83,11 +90,33 @@ private object ContentDisclosureModelFingerprint : Fingerprint(
     filters = listOf(string("ContentDisclosure(hasPaidPromotionDisclosure=")),
 )
 
+private object ContextualPostToStringFingerprint : Fingerprint(
+    definingClass = "Lcom/x/models/",
+    name = "toString",
+    returnType = "Ljava/lang/String;",
+    parameters = emptyList(),
+    filters = listOf(string("ContextualPost(canonicalPost="), string(", quotedPost=")),
+)
+
+private object RepostedPostToStringFingerprint : Fingerprint(
+    definingClass = "Lcom/x/models/",
+    name = "toString",
+    returnType = "Ljava/lang/String;",
+    parameters = emptyList(),
+    filters = listOf(string("RePostedPost(canonicalPost="), string(", quotedPost=")),
+)
+
 private data class AiDisclosureAccessors(
     val timelinePostDescriptor: String,
     val timelinePostResult: ModelFieldAccessor,
     val contextualPostDescriptor: String,
     val contextualCanonicalPost: ModelFieldAccessor,
+    val contextualRepostedPost: ModelFieldAccessor,
+    val contextualQuotedPost: ModelFieldAccessor,
+    val repostedPostDescriptor: String,
+    val repostedCanonicalPost: ModelFieldAccessor,
+    val repostedQuotedPost: ModelFieldAccessor,
+    val canonicalPostDescriptor: String,
     val canonicalContentDisclosure: ModelFieldAccessor,
     val contentDisclosureDescriptor: String,
     val hasAiDisclosure: ModelFieldAccessor,
@@ -96,26 +125,25 @@ private data class AiDisclosureAccessors(
 
 private fun resolveAiDisclosureAccessors(): AiDisclosureAccessors {
     // Disclosure models may expose fields directly or through generated getters.
-    val contentDisclosureMatches =
-        ContentDisclosureModelFingerprint.scopedMatchAll()
-    if (contentDisclosureMatches.size != 1) {
-        throw PatchException(
-            "Expected one NewX content disclosure model, found ${contentDisclosureMatches.size}: " +
-                contentDisclosureMatches.joinToString { it.originalMethod.toString() },
+    val contentDisclosureMatch =
+        requireExactlyOne(
+            "NewX content disclosure model",
+            ContentDisclosureModelFingerprint.scopedMatchAll(),
         )
-    }
-    val contentDisclosureMatch = contentDisclosureMatches.single()
     val contentDisclosureDescriptor = contentDisclosureMatch.classDef.type
     val contentDisclosureClass = mutableClassDefBy(contentDisclosureDescriptor)
-    val disclosureBooleanFields =
-        contentDisclosureMatch.instanceFieldsRead("Z")
-    if (disclosureBooleanFields.size != 3) {
-        throw PatchException(
-            "Expected three ordered NewX content-disclosure booleans, found " +
-                "${disclosureBooleanFields.size}: ${disclosureBooleanFields.joinToString()}",
+    val hasAiDisclosureField =
+        contentDisclosureMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(
+            ", hasAIGeneratedDisclosure=",
+            ::classDefByOrNull,
         )
-    }
-    val hasAiDisclosureField = disclosureBooleanFields[1]
+            ?: contentDisclosureMatch.originalMethod.fieldForToStringLabelViaBuilderHelper(
+                ", hasAiGeneratedDisclosure=",
+                ::classDefByOrNull,
+            )
+            ?: runCatching { contentDisclosureMatch.fieldForBooleanToStringLabel(", hasAIGeneratedDisclosure=") }
+                .getOrNull()
+            ?: contentDisclosureMatch.fieldForBooleanToStringLabel(", hasAiGeneratedDisclosure=")
     val sourceField =
         requireExactlyOne(
             "NewX content-disclosure source field",
@@ -137,6 +165,22 @@ private fun resolveAiDisclosureAccessors(): AiDisclosureAccessors {
     val postModels = resolvedNewXPostModels()
 
     val contextualPostClass = mutableClassDefBy(postModels.contextualPostDescriptor)
+    val contextualPostToString =
+        requireExactlyOne(
+            "NewX contextual post toString",
+            ContextualPostToStringFingerprint.scopedMatchAll(),
+        )
+    val contextualQuotedPostField = contextualPostToString.fieldForToStringLabel(", quotedPost=")
+
+    val repostedPostDescriptor = postModels.contextualRepostedPostField.type
+    val repostedPostClass = mutableClassDefBy(repostedPostDescriptor)
+    val repostedPostToString =
+        requireExactlyOne(
+            "NewX reposted post toString",
+            RepostedPostToStringFingerprint.scopedMatchAll(),
+        )
+    val repostedQuotedPostField = repostedPostToString.fieldForToStringLabel(", quotedPost=")
+
     val canonicalPostClass = mutableClassDefBy(postModels.canonicalPostDescriptor)
     val canonicalContentDisclosureField =
         requireExactlyOne(
@@ -150,6 +194,26 @@ private fun resolveAiDisclosureAccessors(): AiDisclosureAccessors {
         contextualPostClass.resolveFieldAccessor(
             postModels.contextualCanonicalPostField,
             "contextual canonical post",
+        )
+    val contextualRepostedPostAccessor =
+        contextualPostClass.resolveFieldAccessor(
+            postModels.contextualRepostedPostField,
+            "contextual reposted post",
+        )
+    val contextualQuotedPostAccessor =
+        contextualPostClass.resolveFieldAccessor(
+            contextualQuotedPostField,
+            "contextual quoted post",
+        )
+    val repostedCanonicalPostAccessor =
+        repostedPostClass.resolveFieldAccessor(
+            postModels.repostedCanonicalPostField,
+            "reposted canonical post",
+        )
+    val repostedQuotedPostAccessor =
+        repostedPostClass.resolveFieldAccessor(
+            repostedQuotedPostField,
+            "reposted quoted post",
         )
     val canonicalContentDisclosureAccessor =
         canonicalPostClass.resolveFieldAccessor(
@@ -167,6 +231,12 @@ private fun resolveAiDisclosureAccessors(): AiDisclosureAccessors {
         timelinePostResult = timelinePostResultAccessor,
         contextualPostDescriptor = postModels.contextualPostDescriptor,
         contextualCanonicalPost = contextualCanonicalPostAccessor,
+        contextualRepostedPost = contextualRepostedPostAccessor,
+        contextualQuotedPost = contextualQuotedPostAccessor,
+        repostedPostDescriptor = repostedPostDescriptor,
+        repostedCanonicalPost = repostedCanonicalPostAccessor,
+        repostedQuotedPost = repostedQuotedPostAccessor,
+        canonicalPostDescriptor = postModels.canonicalPostDescriptor,
         canonicalContentDisclosure = canonicalContentDisclosureAccessor,
         contentDisclosureDescriptor = contentDisclosureDescriptor,
         hasAiDisclosure = hasAiDisclosureAccessor,
@@ -226,27 +296,116 @@ private fun patchAiDisclosureAccessors(accessors: AiDisclosureAccessors) {
         return method
     }
 
-    // Timeline post results are a sealed union; tombstones have no disclosure. The stub body is
-    // replaced wholesale, so the block runs in the two locals the extra registers keep below the
-    // parameter registers.
+    // Effective post disclosure (rePostedPost.canonicalPost ?: canonicalPost), null-checking canonicalPost.
     val contentDisclosureHelper =
         resolveHelper(
             name = CONTENT_DISCLOSURE_HELPER,
             parameters = OBJECT_DESCRIPTOR,
             returnType = OBJECT_DESCRIPTOR,
-            additionalRegisters = 1,
+            additionalRegisters = 2,
             replaceBody = true,
         )
     contentDisclosureHelper.insertHook(0, relocateBranchTargets = false) {
         val workRegister = 0
         val typeCheckRegister = 1
+        val contextualRegister = 2
         move(workRegister, contentDisclosureHelper.p0Register, OBJECT_DESCRIPTOR)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
         checkCast(workRegister, accessors.timelinePostDescriptor)
         readModelAccessor(accessors.timelinePostResult, workRegister)
         instanceOf(typeCheckRegister, workRegister, accessors.contextualPostDescriptor)
         ifEqz(typeCheckRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
         checkCast(workRegister, accessors.contextualPostDescriptor)
+        move(contextualRegister, workRegister, OBJECT_DESCRIPTOR)
+        readModelAccessor(accessors.contextualRepostedPost, workRegister)
+        ifEqz(workRegister, Target.Local(USE_DIRECT_CANONICAL_LABEL))
+        checkCast(workRegister, accessors.repostedPostDescriptor)
+        readModelAccessor(accessors.repostedCanonicalPost, workRegister)
+        ifNez(workRegister, Target.Local(HAVE_CANONICAL_LABEL))
+        label(USE_DIRECT_CANONICAL_LABEL)
+        move(workRegister, contextualRegister, OBJECT_DESCRIPTOR)
         readModelAccessor(accessors.contextualCanonicalPost, workRegister)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        label(HAVE_CANONICAL_LABEL)
+        checkCast(workRegister, accessors.canonicalPostDescriptor)
+        readModelAccessor(accessors.canonicalContentDisclosure, workRegister)
+        returnObject(workRegister)
+        label(NO_CONTEXTUAL_POST_RESULT_LABEL)
+        constInt(workRegister, 0)
+        returnObject(workRegister)
+    }
+
+    // Outer wrapper disclosure for reposts so reposter-side disclosures are also checked.
+    val wrapperContentDisclosureHelper =
+        resolveHelper(
+            name = WRAPPER_CONTENT_DISCLOSURE_HELPER,
+            parameters = OBJECT_DESCRIPTOR,
+            returnType = OBJECT_DESCRIPTOR,
+            additionalRegisters = 2,
+            replaceBody = true,
+        )
+    wrapperContentDisclosureHelper.insertHook(0, relocateBranchTargets = false) {
+        val workRegister = 0
+        val typeCheckRegister = 1
+        val contextualRegister = 2
+        move(workRegister, wrapperContentDisclosureHelper.p0Register, OBJECT_DESCRIPTOR)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.timelinePostDescriptor)
+        readModelAccessor(accessors.timelinePostResult, workRegister)
+        instanceOf(typeCheckRegister, workRegister, accessors.contextualPostDescriptor)
+        ifEqz(typeCheckRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.contextualPostDescriptor)
+        move(contextualRegister, workRegister, OBJECT_DESCRIPTOR)
+        readModelAccessor(accessors.contextualRepostedPost, workRegister)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        move(workRegister, contextualRegister, OBJECT_DESCRIPTOR)
+        readModelAccessor(accessors.contextualCanonicalPost, workRegister)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.canonicalPostDescriptor)
+        readModelAccessor(accessors.canonicalContentDisclosure, workRegister)
+        returnObject(workRegister)
+        label(NO_CONTEXTUAL_POST_RESULT_LABEL)
+        constInt(workRegister, 0)
+        returnObject(workRegister)
+    }
+
+    // Quoted post disclosure (checking rePostedPost.quotedPost first, then contextualPost.quotedPost).
+    val quotedContentDisclosureHelper =
+        resolveHelper(
+            name = QUOTED_CONTENT_DISCLOSURE_HELPER,
+            parameters = OBJECT_DESCRIPTOR,
+            returnType = OBJECT_DESCRIPTOR,
+            additionalRegisters = 2,
+            replaceBody = true,
+        )
+    quotedContentDisclosureHelper.insertHook(0, relocateBranchTargets = false) {
+        val workRegister = 0
+        val typeCheckRegister = 1
+        val contextualRegister = 2
+        move(workRegister, quotedContentDisclosureHelper.p0Register, OBJECT_DESCRIPTOR)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.timelinePostDescriptor)
+        readModelAccessor(accessors.timelinePostResult, workRegister)
+        instanceOf(typeCheckRegister, workRegister, accessors.contextualPostDescriptor)
+        ifEqz(typeCheckRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.contextualPostDescriptor)
+        move(contextualRegister, workRegister, OBJECT_DESCRIPTOR)
+        readModelAccessor(accessors.contextualRepostedPost, workRegister)
+        ifEqz(workRegister, Target.Local(CHECK_DIRECT_QUOTED_LABEL))
+        checkCast(workRegister, accessors.repostedPostDescriptor)
+        readModelAccessor(accessors.repostedQuotedPost, workRegister)
+        ifNez(workRegister, Target.Local(CHECK_QUOTED_TYPE_LABEL))
+        label(CHECK_DIRECT_QUOTED_LABEL)
+        move(workRegister, contextualRegister, OBJECT_DESCRIPTOR)
+        readModelAccessor(accessors.contextualQuotedPost, workRegister)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        label(CHECK_QUOTED_TYPE_LABEL)
+        instanceOf(typeCheckRegister, workRegister, accessors.contextualPostDescriptor)
+        ifEqz(typeCheckRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.contextualPostDescriptor)
+        readModelAccessor(accessors.contextualCanonicalPost, workRegister)
+        ifEqz(workRegister, Target.Local(NO_CONTEXTUAL_POST_RESULT_LABEL))
+        checkCast(workRegister, accessors.canonicalPostDescriptor)
         readModelAccessor(accessors.canonicalContentDisclosure, workRegister)
         returnObject(workRegister)
         label(NO_CONTEXTUAL_POST_RESULT_LABEL)
@@ -262,8 +421,12 @@ private fun patchAiDisclosureAccessors(accessors: AiDisclosureAccessors) {
         )
     hasAiDisclosureHelper.insertHook(0, relocateBranchTargets = false) {
         val parameterRegister = hasAiDisclosureHelper.p0Register
+        ifEqz(parameterRegister, Target.Local(DISCLOSURE_NULL_LABEL))
         checkCast(parameterRegister, accessors.contentDisclosureDescriptor)
         readModelAccessor(accessors.hasAiDisclosure, parameterRegister)
+        returnValue(parameterRegister)
+        label(DISCLOSURE_NULL_LABEL)
+        constInt(parameterRegister, 0)
         returnValue(parameterRegister)
     }
 
@@ -275,8 +438,12 @@ private fun patchAiDisclosureAccessors(accessors: AiDisclosureAccessors) {
         )
     sourceHelper.insertHook(0, relocateBranchTargets = false) {
         val parameterRegister = sourceHelper.p0Register
+        ifEqz(parameterRegister, Target.Local(DISCLOSURE_NULL_LABEL))
         checkCast(parameterRegister, accessors.contentDisclosureDescriptor)
         readModelAccessor(accessors.source, parameterRegister)
+        returnObject(parameterRegister)
+        label(DISCLOSURE_NULL_LABEL)
+        constInt(parameterRegister, 0)
         returnObject(parameterRegister)
     }
 }
@@ -297,13 +464,6 @@ private fun Block.readModelAccessor(
     invokeVirtual(getter, register)
     moveResult(register, accessor.field.type)
 }
-
-private fun Match.instanceFieldsRead(type: String): List<FieldReference> =
-    method.instructions.mapNotNull { instruction ->
-        instruction.getReference<FieldReference>()?.takeIf { field ->
-            field.definingClass == originalMethod.definingClass && field.type == type
-        }
-    }.distinctBy(FieldReference::toString)
 
 private fun <T> requireExactlyOne(target: String, matches: List<T>): T {
     if (matches.size == 1) return matches.single()

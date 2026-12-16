@@ -3,6 +3,7 @@ package app.crimera.patches.newx.misc.postdetails
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
+import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.valueReachesRegister
 import app.crimera.patches.newx.settings.Categories
@@ -261,7 +262,7 @@ val newXHidePostReplyBarPatch =
                 id = "newx.post_actions_media.hide_post_reply_bar",
                 category = Categories.POST_ACTIONS_MEDIA,
                 strings = settingStrings("piko_newx_hide_post_reply_bar"),
-                order = 100,
+                order = 120,
                 defaultValue = false,
             )
 
@@ -329,10 +330,14 @@ val newXHidePostReplyBarPatch =
                     },
                 ) { it.classDef.type }
             val parameterTypes = mediaInit.originalMethod.parameterTypes.map(CharSequence::toString)
-            val factoryParameter = parameterTypes.indices.singleOrNull { index ->
-                parameterTypes[index].startsWith(COMPOSER_PACKAGE_PREFIX) &&
-                    parameterTypes.getOrNull(index - 1)?.startsWith("Lcom/x/media/") == true
-            }
+            val factoryParameter =
+                requireAtMostOne(
+                    "NewX media inline-composer factory parameter",
+                    parameterTypes.indices.filter { index ->
+                        parameterTypes[index].startsWith(COMPOSER_PACKAGE_PREFIX) &&
+                            parameterTypes.getOrNull(index - 1)?.startsWith("Lcom/x/media/") == true
+                    },
+                )
             val factoryParameterRegister = factoryParameter?.let { index ->
                 mediaInit.originalMethod.implementation!!.registerCount -
                     mediaInit.method.numberOfParameterRegisters + 1 +

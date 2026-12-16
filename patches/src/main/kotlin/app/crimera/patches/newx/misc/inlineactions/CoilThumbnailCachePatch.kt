@@ -33,8 +33,13 @@ private const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 private const val STRING_DESCRIPTOR = "Ljava/lang/String;"
 private const val MAP_DESCRIPTOR = "Ljava/util/Map;"
 private const val SET_DESCRIPTOR = "Ljava/util/Set;"
+private const val COLLECTION_DESCRIPTOR = "Ljava/util/Collection;"
+private const val LIST_DESCRIPTOR = "Ljava/util/List;"
 private const val LINKED_MAP_DESCRIPTOR = "Ljava/util/LinkedHashMap;"
 private const val MAP_KEY_SET_DESCRIPTOR = "$MAP_DESCRIPTOR->keySet()$SET_DESCRIPTOR"
+private const val SNAPSHOT_CACHE_KEYS_DESCRIPTOR =
+    "$MEDIA_THUMBNAIL_LOADER_DESCRIPTOR->snapshotCacheKeys" +
+        "($COLLECTION_DESCRIPTOR$COLLECTION_DESCRIPTOR)$LIST_DESCRIPTOR"
 
 /** Set implementations from the platform classpath, which is not part of the app dex files. */
 private val SET_IMPLEMENTATION_DESCRIPTORS =
@@ -212,18 +217,20 @@ private fun patchCoilThumbnailBridge(
             }
             moveResult(1, OBJECT_DESCRIPTOR)
         }
-        newInstance(2, "Ljava/util/LinkedHashSet;")
-        invokeDirect(methodReference("Ljava/util/LinkedHashSet;-><init>(Ljava/util/Collection;)V"), 2, 1)
-        iget(1, 0, fieldReference(runtime.weakCacheField))
-        iget(1, 1, fieldReference(runtime.mapBackingField))
-        checkCast(1, LINKED_MAP_DESCRIPTOR)
-        invokeVirtual(methodReference("Ljava/util/LinkedHashMap;->keySet()Ljava/util/Set;"), 1)
-        moveResult(1, OBJECT_DESCRIPTOR)
-        invokeInterface(methodReference("Ljava/util/Set;->addAll(Ljava/util/Collection;)Z"), 2, 1)
-        invokeInterface(methodReference("Ljava/util/Set;->size()I"), 2)
+        // v1 holds strong keys (Collection/Set); read weak keys into v2 and snapshot both
+        // via MediaThumbnailLoader.snapshotCacheKeys() so concurrent map mutations retry safely
+        // instead of throwing ConcurrentModificationException on background threads.
+        iget(2, 0, fieldReference(runtime.weakCacheField))
+        iget(2, 2, fieldReference(runtime.mapBackingField))
+        checkCast(2, LINKED_MAP_DESCRIPTOR)
+        invokeVirtual(methodReference("Ljava/util/LinkedHashMap;->keySet()Ljava/util/Set;"), 2)
+        moveResult(2, SET_DESCRIPTOR)
+        invokeStatic(methodReference(SNAPSHOT_CACHE_KEYS_DESCRIPTOR), 1, 2)
+        moveResult(2, LIST_DESCRIPTOR)
+        invokeInterface(methodReference("Ljava/util/List;->size()I"), 2)
         moveResult(5, "I")
         (6..9).forEach { register -> constInt(register, 0) }
-        invokeInterface(methodReference("Ljava/util/Set;->iterator()Ljava/util/Iterator;"), 2)
+        invokeInterface(methodReference("Ljava/util/List;->iterator()Ljava/util/Iterator;"), 2)
         moveResult(1, OBJECT_DESCRIPTOR)
         constInt(10, 3)
 

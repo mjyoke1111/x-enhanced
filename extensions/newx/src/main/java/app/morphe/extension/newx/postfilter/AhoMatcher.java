@@ -2,6 +2,8 @@ package app.morphe.extension.newx.postfilter;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,13 +71,14 @@ final class AhoMatcher implements PhraseMatcher {
         targets = new int[next.size()][];
         for (int state = 0; state < next.size(); state++) {
             Map<Character, Integer> edges = next.get(state);
-            symbols[state] = new char[edges.size()];
-            targets[state] = new int[edges.size()];
-            int edge = 0;
-            for (Map.Entry<Character, Integer> transition : edges.entrySet()) {
+            List<Map.Entry<Character, Integer>> sortedEdges = new ArrayList<>(edges.entrySet());
+            sortedEdges.sort(Comparator.comparing(Map.Entry::getKey));
+            symbols[state] = new char[sortedEdges.size()];
+            targets[state] = new int[sortedEdges.size()];
+            for (int edge = 0; edge < sortedEdges.size(); edge++) {
+                Map.Entry<Character, Integer> transition = sortedEdges.get(edge);
                 symbols[state][edge] = transition.getKey();
                 targets[state][edge] = transition.getValue();
-                edge++;
             }
         }
         failures = fail;
@@ -106,9 +109,7 @@ final class AhoMatcher implements PhraseMatcher {
 
     private int transition(int state, char symbol) {
         char[] edgeSymbols = symbols[state];
-        for (int edge = 0; edge < edgeSymbols.length; edge++) {
-            if (edgeSymbols[edge] == symbol) return targets[state][edge];
-        }
-        return -1;
+        int edge = Arrays.binarySearch(edgeSymbols, symbol);
+        return edge >= 0 ? targets[state][edge] : -1;
     }
 }

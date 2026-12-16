@@ -14,21 +14,34 @@ public final class NavBarFilter {
 
     /** Reorders and removes editor-configured enum tabs while preserving map values. */
     public static Map<Object, Object> filter(Map<Object, Object> tabData) {
+        return filter(tabData, NavBarConfig.shared(), NavBarCatalog.tabIds(), true);
+    }
+
+    /** Package-private so pure-JVM tests can drive filtering with an isolated config. */
+    static Map<Object, Object> filter(
+            Map<Object, Object> tabData,
+            NavBarConfig config,
+            List<String> registeredTabIds,
+            boolean recordLiveTabs
+    ) {
         if (tabData == null || tabData.isEmpty()) return tabData;
 
         try {
-            NavBarConfig config = NavBarConfig.shared();
             Set<String> hidden = config.hiddenTabs();
             List<Object> availableKeys = new ArrayList<>(tabData.size());
             List<String> availableTabIds = new ArrayList<>(tabData.size());
-            List<String> registeredTabIds = NavBarCatalog.tabIds();
             for (Object key : tabData.keySet()) {
                 if (key == null) continue;
-                if (!registeredTabIds.isEmpty() && !registeredTabIds.contains(key.toString())) continue;
+                if (registeredTabIds != null && !registeredTabIds.isEmpty()
+                        && !registeredTabIds.contains(key.toString())) {
+                    continue;
+                }
                 availableKeys.add(key);
                 availableTabIds.add(key.toString());
             }
-            NavBarCatalog.updateLiveTabIds(availableTabIds);
+            if (recordLiveTabs) {
+                NavBarCatalog.updateLiveTabIds(availableTabIds);
+            }
 
             List<String> orderedTabIds = config.shownTabs(availableTabIds);
             Map<String, Object> keysByTabId = new LinkedHashMap<>(availableKeys.size());
@@ -45,6 +58,17 @@ public final class NavBarFilter {
                 Object key = keysByTabId.get(tabId);
                 if (key == null || hidden.contains(tabId)) continue;
                 filtered.put(key, valuesByTabId.get(tabId));
+            }
+
+            if (filtered.isEmpty()) {
+                // Hiding every tab would crash or blank the navigation bar; keep the first tab.
+                for (Map.Entry<Object, Object> entry : tabData.entrySet()) {
+                    if (entry.getKey() != null) {
+                        filtered.put(entry.getKey(), entry.getValue());
+                        break;
+                    }
+                }
+                if (filtered.isEmpty()) return tabData;
             }
 
             List<Object> before = new ArrayList<>(tabData.keySet());

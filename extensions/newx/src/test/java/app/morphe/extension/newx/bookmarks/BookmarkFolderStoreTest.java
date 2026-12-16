@@ -176,6 +176,64 @@ public class BookmarkFolderStoreTest {
         assertEquals(List.of("alpha", "Zeta", "Mid"), folderNames(reloaded));
     }
 
+    @Test
+    public void enforcesUniqueCaseInsensitiveFolderNamesAndMarkdownExport() throws Exception {
+        File storeFile = new File(temp.getRoot(), "unique.json");
+        BookmarkFolderStore store = new BookmarkFolderStore(storeFile);
+
+        BookmarkFolderStore.BookmarkFolder reading = store.createFolder(null, "Reading");
+        BookmarkFolderStore.BookmarkFolder art = store.createFolder(null, "Art");
+        assertNotNull(reading);
+        assertNotNull(art);
+
+        // Case-insensitive duplicate rejected on create and rename to another folder's name.
+        assertNull(store.createFolder(null, "reading"));
+        assertNull(store.createFolder(null, "  ART  "));
+        assertTrue(store.hasFolderNamed(null, "READING", null));
+        assertFalse(store.renameFolder(null, art.getId(), "READING"));
+        // Case-only rename of the same folder is permitted.
+        assertTrue(store.renameFolder(null, reading.getId(), "READING"));
+
+        store.addPostToFolder(null, reading.getId(), new BookmarkFolderStore.SavedPost(
+                "42", "Markdown test body", "Alice", "alice", 1_700_000_000_000L, 1_700_000_100_000L, null
+        ));
+        String markdown = store.exportMarkdown(null);
+        assertTrue(markdown.contains("## READING"));
+        assertTrue(markdown.contains("Markdown test body"));
+        assertTrue(markdown.contains("@alice"));
+    }
+
+    @Test
+    public void corruptJsonFileIsBackedUpInsteadOfSilentlyWiped() throws Exception {
+        File storeFile = new File(temp.getRoot(), "corrupt.json");
+        java.nio.file.Files.write(
+                storeFile.toPath(),
+                "{broken json".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        );
+
+        BookmarkFolderStore store = new BookmarkFolderStore(storeFile);
+        assertTrue(store.folders(null).isEmpty());
+
+        File[] backups = temp.getRoot().listFiles((dir, name) -> name.startsWith("corrupt.json.corrupt."));
+        assertNotNull(backups);
+        assertTrue("Expected corrupt JSON backup file", backups.length >= 1);
+    }
+
+    @Test
+    public void importCountsPostsAfterPruningOrphans() throws Exception {
+        File storeFile = new File(temp.getRoot(), "orphans.json");
+        BookmarkFolderStore store = new BookmarkFolderStore(storeFile);
+
+        String jsonWithOrphan = "{\"version\":2,\"folders\":[{\"id\":\"f1\",\"name\":\"Keep\",\"createdAtMillis\":1,\"postIds\":[\"p1\"]}],"
+                + "\"posts\":{\"p1\":{\"text\":\"kept\",\"savedAtMillis\":2},"
+                + "\"orphan\":{\"text\":\"unused\",\"savedAtMillis\":3}}}";
+        BookmarkFolderStore.ImportSummary summary = store.importJson(null, jsonWithOrphan);
+        assertNotNull(summary);
+        assertEquals(1, summary.getFoldersAdded());
+        assertEquals(1, summary.getPostsAdded());
+        assertEquals(1, store.totalUniquePosts(null));
+    }
+
     private static List<String> folderNames(BookmarkFolderStore store) {
         return store.folders(null).stream()
                 .map(BookmarkFolderStore.BookmarkFolder::getName)

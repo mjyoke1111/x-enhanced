@@ -91,7 +91,7 @@ val newXServerLoggingPatch =
                         id = "newx.advanced.debug_tools.server_logging",
                         strings = settingStrings("piko_newx_server_logging"),
                         order = 150,
-                        defaultValue = true,
+                        defaultValue = false,
                     )
                     action(
                         id = "newx.advanced.debug_tools.save_server_logs",
@@ -171,7 +171,7 @@ private fun patchServerErrorConstructors() {
 
         // `p0` is the receiver; `insertHook` emits `invoke-static/range` itself when the
         // receiver does not fit the four-bit operand of `invoke-static`.
-        constructor.insertHook(returnIndices.single(), relocateBranchTargets = false) {
+        constructor.insertHook(returnIndices.single(), relocateBranchTargets = true) {
             invokeStatic(
                 methodReference("$LOGGER_DESCRIPTOR->captureServerError($THROWABLE_DESCRIPTOR)V"),
                 constructor.p0Register,

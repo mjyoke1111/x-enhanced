@@ -17,7 +17,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
+import app.morphe.extension.crimera.settings.SettingsRegistry;
 import app.morphe.extension.newx.settings.NewXLogger;
 import app.morphe.extension.shared.settings.StringSetting;
 
@@ -26,6 +29,7 @@ public final class FeatureSwitchStore {
     private static final String PERSISTENCE_KEY = "newx.advanced.feature_switches.overrides";
     private static final String SEEN_PERSISTENCE_KEY = "newx.advanced.feature_switches.seen";
     private static final Map<String, OverrideValue> PATCH_OVERRIDES = new ConcurrentHashMap<>();
+    private static final Map<String, List<SettingOverrideRule>> SETTING_OVERRIDES = new ConcurrentHashMap<>();
 
     public enum ValueType {
         BOOLEAN,
@@ -44,6 +48,7 @@ public final class FeatureSwitchStore {
         @Nullable private final Object effectiveValue;
         private final boolean overridden;
         private final boolean hasUserOverride;
+        @Nullable private final ValueType mismatchedOverrideType;
         private final boolean isNew;
 
         private Entry(
@@ -53,6 +58,7 @@ public final class FeatureSwitchStore {
                 @Nullable Object effectiveValue,
                 boolean overridden,
                 boolean hasUserOverride,
+                @Nullable ValueType mismatchedOverrideType,
                 boolean isNew
         ) {
             this.key = key;
@@ -61,6 +67,7 @@ public final class FeatureSwitchStore {
             this.effectiveValue = copyValue(effectiveValue);
             this.overridden = overridden;
             this.hasUserOverride = hasUserOverride;
+            this.mismatchedOverrideType = mismatchedOverrideType;
             this.isNew = isNew;
         }
 
@@ -88,6 +95,15 @@ public final class FeatureSwitchStore {
 
         public boolean hasUserOverride() {
             return hasUserOverride;
+        }
+
+        public boolean hasMismatchedUserOverride() {
+            return mismatchedOverrideType != null;
+        }
+
+        @Nullable
+        public ValueType getMismatchedOverrideType() {
+            return mismatchedOverrideType;
         }
 
         public boolean isNew() {
@@ -124,11 +140,22 @@ public final class FeatureSwitchStore {
         }
     }
 
+    private static final class SettingOverrideRule {
+        final String settingId;
+        final OverrideValue override;
+
+        SettingOverrideRule(String settingId, boolean value) {
+            this.settingId = settingId;
+            this.override = new OverrideValue(ValueType.BOOLEAN, value);
+        }
+    }
+
     private final Object loadLock = new Object();
     private final Object persistenceLock = new Object();
     private final Object seenLock = new Object();
     private final Persistence persistence;
     private final Persistence seenPersistence;
+    private final Predicate<String> settingEnabledCheck;
     private final Map<String, Observation> observations = new ConcurrentHashMap<>();
     private final Map<String, OverrideValue> overrides = new ConcurrentHashMap<>();
     private final Set<String> seenKeys = ConcurrentHashMap.newKeySet();
@@ -137,12 +164,21 @@ public final class FeatureSwitchStore {
     private volatile boolean baselineEstablished;
 
     FeatureSwitchStore(Persistence persistence) {
-        this(persistence, new MemoryPersistence());
+        this(persistence, new MemoryPersistence(), FeatureSwitchStore::isSettingEnabledDefault);
     }
 
     FeatureSwitchStore(Persistence persistence, Persistence seenPersistence) {
+        this(persistence, seenPersistence, FeatureSwitchStore::isSettingEnabledDefault);
+    }
+
+    FeatureSwitchStore(
+            Persistence persistence,
+            Persistence seenPersistence,
+            Predicate<String> settingEnabledCheck
+    ) {
         this.persistence = persistence;
         this.seenPersistence = seenPersistence;
+        this.settingEnabledCheck = Objects.requireNonNull(settingEnabledCheck);
     }
 
     public static FeatureSwitchStore shared() {
@@ -163,6 +199,46 @@ public final class FeatureSwitchStore {
                     "Conflicting patch overrides for NewX feature switch " + key +
                             ": existing=" + existing.value + ", requested=" + candidate.value
             );
+        }
+    }
+
+    /**
+     * Registers a setting-backed Boolean override that activates whenever the boolean NewX
+     * setting {@code settingId} is enabled. Persisted user overrides still take highest priority.
+     */
+    public static void registerSettingOverride(String key, String settingId, boolean value) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(settingId, "settingId");
+        if (key.isEmpty()) throw new IllegalArgumentException("Feature switch key must not be empty");
+        if (settingId.isEmpty()) throw new IllegalArgumentException("Feature switch settingId must not be empty");
+
+        List<SettingOverrideRule> rules =
+                SETTING_OVERRIDES.computeIfAbsent(key, ignored -> new CopyOnWriteArrayList<>());
+        for (SettingOverrideRule existing : rules) {
+            if (existing.settingId.equals(settingId) && Objects.equals(existing.override.value, value)) {
+                return;
+            }
+        }
+        rules.add(new SettingOverrideRule(settingId, value));
+    }
+
+    /**
+     * Registers a compact {@code "settingId=flag1,flag2,..."} batch of setting-backed Boolean
+     * overrides from patch initialization.
+     */
+    public static void registerSettingOverrides(String spec, boolean value) {
+        if (spec == null || spec.isEmpty()) return;
+        int eq = spec.indexOf('=');
+        if (eq <= 0 || eq >= spec.length() - 1) {
+            throw new IllegalArgumentException("Invalid feature switch setting spec: " + spec);
+        }
+        String settingId = spec.substring(0, eq).trim();
+        String flagsPart = spec.substring(eq + 1);
+        for (String rawFlag : flagsPart.split(",")) {
+            String flag = rawFlag.trim();
+            if (!flag.isEmpty()) {
+                registerSettingOverride(flag, settingId, value);
+            }
         }
     }
 
@@ -212,10 +288,19 @@ public final class FeatureSwitchStore {
             if (!matchesQuery(key, normalizedQuery)) return;
             OverrideValue userOverride = overrides.get(key);
             boolean hasUserOverride = userOverride != null && userOverride.type == observation.type;
+            ValueType mismatchedType =
+                    (userOverride != null && userOverride.type != observation.type)
+                            ? userOverride.type
+                            : null;
+            OverrideValue settingOverride = resolveActiveSettingOverride(key);
+            boolean hasSettingOverride = settingOverride != null && settingOverride.type == observation.type;
             OverrideValue patchOverride = PATCH_OVERRIDES.get(key);
             boolean hasPatchOverride = patchOverride != null && patchOverride.type == observation.type;
             OverrideValue effectiveOverride =
-                    hasUserOverride ? userOverride : hasPatchOverride ? patchOverride : null;
+                    hasUserOverride ? userOverride
+                            : hasSettingOverride ? settingOverride
+                            : hasPatchOverride ? patchOverride
+                            : null;
             boolean overridden = effectiveOverride != null;
             Object effective = overridden ? effectiveOverride.value : observation.value;
             boolean isNew = sessionNewKeys != null ? sessionNewKeys.contains(key) : isKeyNew(key);
@@ -226,18 +311,33 @@ public final class FeatureSwitchStore {
                     effective,
                     overridden,
                     hasUserOverride,
+                    mismatchedType,
                     isNew
             ));
         });
         overrides.forEach((key, override) -> {
             if (observations.containsKey(key) || !matchesQuery(key, normalizedQuery)) return;
             boolean isNew = sessionNewKeys != null ? sessionNewKeys.contains(key) : isKeyNew(key);
-            entries.add(new Entry(key, override.type, null, override.value, true, true, isNew));
+            entries.add(new Entry(key, override.type, null, override.value, true, true, null, isNew));
+        });
+        Set<String> emittedSettingKeys = new HashSet<>();
+        SETTING_OVERRIDES.forEach((key, ignoredRules) -> {
+            if (observations.containsKey(key) || overrides.containsKey(key) || !matchesQuery(key, normalizedQuery)) {
+                return;
+            }
+            OverrideValue active = resolveActiveSettingOverride(key);
+            if (active == null) return;
+            emittedSettingKeys.add(key);
+            boolean isNew = sessionNewKeys != null ? sessionNewKeys.contains(key) : isKeyNew(key);
+            entries.add(new Entry(key, active.type, null, active.value, true, false, null, isNew));
         });
         PATCH_OVERRIDES.forEach((key, override) -> {
-            if (observations.containsKey(key) || overrides.containsKey(key) || !matchesQuery(key, normalizedQuery)) return;
+            if (observations.containsKey(key)
+                    || overrides.containsKey(key)
+                    || emittedSettingKeys.contains(key)
+                    || !matchesQuery(key, normalizedQuery)) return;
             boolean isNew = sessionNewKeys != null ? sessionNewKeys.contains(key) : isKeyNew(key);
-            entries.add(new Entry(key, override.type, null, override.value, true, false, isNew));
+            entries.add(new Entry(key, override.type, null, override.value, true, false, null, isNew));
         });
         entries.sort(
                 Comparator.comparing(Entry::isOverridden).reversed()
@@ -259,6 +359,7 @@ public final class FeatureSwitchStore {
             baselineEstablished = true;
             seenKeys.addAll(observations.keySet());
             seenKeys.addAll(overrides.keySet());
+            addActiveSettingOverrideKeys(seenKeys);
             seenKeys.addAll(PATCH_OVERRIDES.keySet());
             persistSeen();
         }
@@ -274,6 +375,9 @@ public final class FeatureSwitchStore {
         });
         overrides.keySet().forEach(key -> {
             if (!seenKeys.contains(key)) unseen.add(key);
+        });
+        SETTING_OVERRIDES.keySet().forEach(key -> {
+            if (!seenKeys.contains(key) && resolveActiveSettingOverride(key) != null) unseen.add(key);
         });
         PATCH_OVERRIDES.keySet().forEach(key -> {
             if (!seenKeys.contains(key)) unseen.add(key);
@@ -296,6 +400,7 @@ public final class FeatureSwitchStore {
         synchronized (seenLock) {
             seenKeys.addAll(observations.keySet());
             seenKeys.addAll(overrides.keySet());
+            addActiveSettingOverrideKeys(seenKeys);
             seenKeys.addAll(PATCH_OVERRIDES.keySet());
             persistSeen();
         }
@@ -317,7 +422,10 @@ public final class FeatureSwitchStore {
 
     public boolean hasEntry(String key) {
         ensureLoaded();
-        return observations.containsKey(key) || overrides.containsKey(key) || PATCH_OVERRIDES.containsKey(key);
+        return observations.containsKey(key)
+                || overrides.containsKey(key)
+                || resolveActiveSettingOverride(key) != null
+                || PATCH_OVERRIDES.containsKey(key);
     }
 
     public void setOverride(String key, ValueType type, Object value) {
@@ -325,19 +433,25 @@ public final class FeatureSwitchStore {
         Objects.requireNonNull(type);
         ensureLoaded();
         Object normalizedValue = normalizeValue(type, value);
-        overrides.put(key, new OverrideValue(type, normalizedValue));
-        persist();
+        synchronized (persistenceLock) {
+            overrides.put(key, new OverrideValue(type, normalizedValue));
+            persistence.write(serialize(overrides));
+        }
     }
 
     public void removeOverride(String key) {
         ensureLoaded();
-        if (overrides.remove(key) == null) return;
-        persist();
+        synchronized (persistenceLock) {
+            if (overrides.remove(key) == null) return;
+            persistence.write(serialize(overrides));
+        }
     }
 
     public String exportOverrides() {
         ensureLoaded();
-        return serialize(overrides);
+        synchronized (persistenceLock) {
+            return serialize(overrides);
+        }
     }
 
     public void importOverrides(String serialized) throws JSONException {
@@ -372,6 +486,14 @@ public final class FeatureSwitchStore {
             T resolved = (T) override.value;
             return resolved;
         }
+        OverrideValue settingOverride = resolveActiveSettingOverride(key);
+        if (settingOverride != null
+                && settingOverride.type == type
+                && expectedType.isInstance(settingOverride.value)) {
+            @SuppressWarnings("unchecked")
+            T resolved = (T) settingOverride.value;
+            return resolved;
+        }
         OverrideValue patchOverride = PATCH_OVERRIDES.get(key);
         if (patchOverride == null || patchOverride.type != type || !expectedType.isInstance(patchOverride.value)) {
             return currentValue;
@@ -382,14 +504,49 @@ public final class FeatureSwitchStore {
         return resolved;
     }
 
+    @Nullable
+    private OverrideValue resolveActiveSettingOverride(String key) {
+        List<SettingOverrideRule> rules = SETTING_OVERRIDES.get(key);
+        if (rules == null || rules.isEmpty()) return null;
+        for (SettingOverrideRule rule : rules) {
+            if (settingEnabledCheck.test(rule.settingId)) {
+                return rule.override;
+            }
+        }
+        return null;
+    }
+
+    private void addActiveSettingOverrideKeys(Set<String> target) {
+        SETTING_OVERRIDES.keySet().forEach(key -> {
+            if (resolveActiveSettingOverride(key) != null) target.add(key);
+        });
+    }
+
+    private static boolean isSettingEnabledDefault(String settingId) {
+        if (settingId == null || settingId.isEmpty()) return false;
+        if (!SettingsRegistry.isRegistered(settingId)) return false;
+        try {
+            return SettingsRegistry.getBooleanOrDefault(settingId, false);
+        } catch (RuntimeException exception) {
+            NewXLogger.printException(
+                    () -> "Failed to read setting-backed feature switch toggle " + settingId,
+                    exception
+            );
+            return false;
+        }
+    }
+
     private void ensureLoaded() {
         if (loaded) return;
         synchronized (loadLock) {
             if (loaded) return;
             String serialized = persistence.read();
-            if (!serialized.isEmpty()) {
+            if (serialized != null && !serialized.isEmpty()) {
                 try {
-                    overrides.putAll(deserialize(serialized));
+                    Map<String, OverrideValue> recovered = deserializeLenient(serialized);
+                    synchronized (persistenceLock) {
+                        overrides.putAll(recovered);
+                    }
                 } catch (JSONException | IllegalArgumentException exception) {
                     NewXLogger.printException(
                             () -> "Failed to read NewX feature switch overrides",
@@ -398,12 +555,6 @@ public final class FeatureSwitchStore {
                 }
             }
             loaded = true;
-        }
-    }
-
-    private void persist() {
-        synchronized (persistenceLock) {
-            persistence.write(serialize(overrides));
         }
     }
 
@@ -458,24 +609,119 @@ public final class FeatureSwitchStore {
         return values;
     }
 
+    private static Map<String, OverrideValue> deserializeLenient(String serialized) throws JSONException {
+        JSONObject root = new JSONObject(serialized);
+        if (root.getInt("version") != SCHEMA_VERSION) {
+            throw new IllegalArgumentException("Unsupported feature switch override schema");
+        }
+        Map<String, OverrideValue> values = new ConcurrentHashMap<>();
+        JSONArray serializedOverrides = root.getJSONArray("overrides");
+        for (int index = 0; index < serializedOverrides.length(); index++) {
+            int entryIndex = index;
+            try {
+                JSONObject serializedOverride = serializedOverrides.getJSONObject(index);
+                String key = serializedOverride.getString("key");
+                if (key.isEmpty() || values.containsKey(key)) {
+                    throw new IllegalArgumentException("Invalid or duplicate feature switch key: " + key);
+                }
+                ValueType type = ValueType.valueOf(serializedOverride.getString("type"));
+                Object value = deserializeValue(type, serializedOverride.get("value"));
+                values.put(key, new OverrideValue(type, value));
+            } catch (JSONException | IllegalArgumentException exception) {
+                NewXLogger.printException(
+                        () -> "Skipping malformed NewX feature switch override at index " + entryIndex,
+                        exception
+                );
+            }
+        }
+        return values;
+    }
+
     private static boolean matchesQuery(String key, String normalizedQuery) {
         return normalizedQuery.isEmpty()
                 || key.toLowerCase(Locale.ROOT).contains(normalizedQuery);
     }
 
     private static Object deserializeValue(ValueType type, Object value) throws JSONException {
+        if (value == null || value == JSONObject.NULL) {
+            throw new IllegalArgumentException("Feature switch value must not be null for type " + type);
+        }
         return switch (type) {
-            case BOOLEAN -> (Boolean) value;
-            case INT -> ((Number) value).intValue();
-            case LONG -> ((Number) value).longValue();
-            case FLOAT -> ((Number) value).floatValue();
-            case DOUBLE -> ((Number) value).doubleValue();
-            case STRING -> (String) value;
+            case BOOLEAN -> {
+                if (!(value instanceof Boolean b)) {
+                    throw new IllegalArgumentException("Expected boolean value, got " + value.getClass().getSimpleName());
+                }
+                yield b;
+            }
+            case INT -> {
+                if (!(value instanceof Number number)) {
+                    throw new IllegalArgumentException("Expected int value, got " + value.getClass().getSimpleName());
+                }
+                if (number instanceof Integer || number instanceof Short || number instanceof Byte) {
+                    yield number.intValue();
+                }
+                if (number instanceof Long longVal) {
+                    if (longVal < Integer.MIN_VALUE || longVal > Integer.MAX_VALUE) {
+                        throw new IllegalArgumentException("Feature switch int out of range: " + longVal);
+                    }
+                    yield longVal.intValue();
+                }
+                double d = number.doubleValue();
+                if (!Double.isFinite(d) || d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                    throw new IllegalArgumentException("Feature switch int must be a finite integer: " + number);
+                }
+                yield number.intValue();
+            }
+            case LONG -> {
+                if (!(value instanceof Number number)) {
+                    throw new IllegalArgumentException("Expected long value, got " + value.getClass().getSimpleName());
+                }
+                if (number instanceof Long || number instanceof Integer || number instanceof Short || number instanceof Byte) {
+                    yield number.longValue();
+                }
+                double d = number.doubleValue();
+                if (!Double.isFinite(d) || d != Math.rint(d) || d < Long.MIN_VALUE || d > Long.MAX_VALUE) {
+                    throw new IllegalArgumentException("Feature switch long must be a finite integer: " + number);
+                }
+                yield number.longValue();
+            }
+            case FLOAT -> {
+                if (!(value instanceof Number number)) {
+                    throw new IllegalArgumentException("Expected float value, got " + value.getClass().getSimpleName());
+                }
+                float f = number.floatValue();
+                if (!Float.isFinite(f)) {
+                    throw new IllegalArgumentException("Feature switch float must be finite");
+                }
+                yield f;
+            }
+            case DOUBLE -> {
+                if (!(value instanceof Number number)) {
+                    throw new IllegalArgumentException("Expected double value, got " + value.getClass().getSimpleName());
+                }
+                double d = number.doubleValue();
+                if (!Double.isFinite(d)) {
+                    throw new IllegalArgumentException("Feature switch double must be finite");
+                }
+                yield d;
+            }
+            case STRING -> {
+                if (!(value instanceof String str)) {
+                    throw new IllegalArgumentException("Expected string value, got " + value.getClass().getSimpleName());
+                }
+                yield str;
+            }
             case STRING_LIST -> {
-                JSONArray array = (JSONArray) value;
-                List<String> strings = new ArrayList<>();
+                if (!(value instanceof JSONArray array)) {
+                    throw new IllegalArgumentException("Expected JSON array value, got " + value.getClass().getSimpleName());
+                }
+                List<String> strings = new ArrayList<>(array.length());
                 for (int index = 0; index < array.length(); index++) {
-                    strings.add(array.getString(index));
+                    Object element = array.get(index);
+                    if (!(element instanceof String s)) {
+                        throw new IllegalArgumentException("Expected string list element at index " + index);
+                    }
+                    strings.add(s);
                 }
                 yield Collections.unmodifiableList(strings);
             }

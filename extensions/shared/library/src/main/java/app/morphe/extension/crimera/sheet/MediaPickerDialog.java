@@ -87,18 +87,33 @@ public final class MediaPickerDialog {
         }
     }
 
-    /** Callbacks for the download, merge, and resolution actions chosen in the picker. */
+    /** Callbacks for the download, merge, resolution, share, and external actions chosen in the picker. */
     public interface Listener<T extends MediaPickerItem> {
         void onDownloadItem(int index);
         void onDownloadAll();
+        default void onDownloadItems(List<Integer> indices) {
+            if (indices == null) return;
+            for (int index : indices) {
+                onDownloadItem(index);
+            }
+        }
         default void onDownloadAndMerge(List<T> items) {}
         default void onShowResolutions(int index) {}
+        default void onShareItem(int index) {}
+        default void onShareItems(List<Integer> indices) {
+            if (indices == null || indices.isEmpty()) return;
+            onShareItem(indices.get(0));
+        }
+        default void onOpenExternal(int index) {}
+        default void onOpenExternalAll() {}
     }
 
     /** Host-supplied picker behavior. Field defaults apply when the host sets nothing. */
     public static final class Options {
         public boolean copyLink = false;
         public boolean resolutionButton = false;
+        public boolean shareButton = false;
+        public boolean externalDownloader = false;
         public boolean thumbnails = true;
         public boolean merge = false;
         /** Layout key: "list", "grid", or "staggered". Unknown keys fall back to staggered. */
@@ -154,6 +169,8 @@ public final class MediaPickerDialog {
         boolean hasMultiple = downloads.size() > 1;
         boolean showCopyLinkButton = settings.copyLink;
         boolean showResolutionButton = settings.resolutionButton;
+        boolean showShareButton = settings.shareButton;
+        boolean showExternalButton = settings.externalDownloader;
         boolean loadThumbnails = settings.thumbnails;
         final LayoutMode[] layoutMode = new LayoutMode[]{LayoutMode.fromKey(settings.layoutMode)};
         SheetTheme.Palette themeSettings = SheetTheme.palette();
@@ -162,7 +179,9 @@ public final class MediaPickerDialog {
                         " layout=" + layoutMode[0].key +
                         " thumbnailsEnabled=" + loadThumbnails +
                         " copyLinkEnabled=" + showCopyLinkButton +
-                        " resolutionButtonEnabled=" + showResolutionButton
+                        " resolutionButtonEnabled=" + showResolutionButton +
+                        " shareButtonEnabled=" + showShareButton +
+                        " externalDownloaderEnabled=" + showExternalButton
         );
 
         final Set<Integer> selectedIndices = new LinkedHashSet<>();
@@ -204,6 +223,23 @@ public final class MediaPickerDialog {
             downloadButton.setVisibility(View.GONE);
         }
         dialog.addButton(downloadButton);
+
+        // Optional secondary quick-actions strip (Share / External app) attached beneath the media list/grid
+        final TextView[] sharePillTextHolder = new TextView[1];
+        final View secondaryActionsBar = (showShareButton || showExternalButton)
+                ? buildSecondaryActionsBar(
+                        current,
+                        themeSettings,
+                        downloads.size(),
+                        showShareButton,
+                        showExternalButton,
+                        isSelectionMode,
+                        selectedIndices,
+                        dialog,
+                        listener,
+                        sharePillTextHolder
+                )
+                : null;
 
         // Helper to update selection UI states
         final Runnable[] updateUiHolder = new Runnable[1];
@@ -247,6 +283,9 @@ public final class MediaPickerDialog {
                         mergeButton.setVisibility(View.GONE);
                     }
                 }
+                if (sharePillTextHolder[0] != null) {
+                    sharePillTextHolder[0].setText("Share (" + selectedCount + ")");
+                }
             } else {
                 dialog.setTitle("Download media");
                 dialog.setSubtitle(defaultSubtitle);
@@ -262,6 +301,9 @@ public final class MediaPickerDialog {
                     mergeButton.setText("Download & Merge");
                     mergeButton.setVisibility(View.VISIBLE);
                     mergeButton.setEnabled(true);
+                }
+                if (sharePillTextHolder[0] != null) {
+                    sharePillTextHolder[0].setText(hasMultiple ? "Share All" : "Share");
                 }
             }
 
@@ -292,6 +334,7 @@ public final class MediaPickerDialog {
                             itemIndex,
                             showResolutionButton,
                             showCopyLinkButton,
+                            showShareButton,
                             dialog,
                             listener,
                             () -> toggleSelection(selectedIndices, itemIndex, updateUiHolder[0])
@@ -336,6 +379,7 @@ public final class MediaPickerDialog {
                                 themeSettings,
                                 showResolutionButton,
                                 showCopyLinkButton,
+                                showShareButton,
                                 dialog,
                                 listener
                         );
@@ -409,11 +453,28 @@ public final class MediaPickerDialog {
                     );
                     break;
             }
-            dialog.setScrollableBodyView(bodyView);
+            View attachedBody = bodyView;
+            if (secondaryActionsBar != null) {
+                if (secondaryActionsBar.getParent() instanceof ViewGroup oldParent) {
+                    oldParent.removeView(secondaryActionsBar);
+                }
+                LinearLayout wrapper = new LinearLayout(current);
+                wrapper.setOrientation(LinearLayout.VERTICAL);
+                wrapper.addView(bodyView, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+                wrapper.addView(secondaryActionsBar, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+                attachedBody = wrapper;
+            }
+            dialog.setScrollableBodyView(attachedBody);
             updateUiHolder[0].run();
 
             if (hasAttachedBody[0]) {
-                animateExpressiveBodyShift(current, bodyView);
+                animateExpressiveBodyShift(current, attachedBody);
             }
             hasAttachedBody[0] = true;
         };
@@ -522,10 +583,10 @@ public final class MediaPickerDialog {
                 dialog.dismiss();
                 if (selectedIndices.size() == downloads.size()) {
                     listener.onDownloadAll();
+                } else if (selectedIndices.size() == 1) {
+                    listener.onDownloadItem(selectedIndices.iterator().next());
                 } else {
-                    for (int idx : selectedIndices) {
-                        listener.onDownloadItem(idx);
-                    }
+                    listener.onDownloadItems(new ArrayList<>(selectedIndices));
                 }
             } else {
                 dialog.dismiss();
@@ -950,6 +1011,148 @@ public final class MediaPickerDialog {
         updateUi.run();
     }
 
+    private static View buildSecondaryActionsBar(
+            Activity activity,
+            SheetTheme.Palette themeSettings,
+            int totalCount,
+            boolean showShareButton,
+            boolean showExternalButton,
+            boolean[] isSelectionMode,
+            Set<Integer> selectedIndices,
+            BottomSheetView dialog,
+            Listener<?> listener,
+            TextView[] shareLabelOut
+    ) {
+        LinearLayout bar = new LinearLayout(activity);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        int padHoriz = SheetTheme.dpToPx(activity, 16f);
+        int padTop = SheetTheme.dpToPx(activity, 4f);
+        int padBottom = SheetTheme.dpToPx(activity, 12f);
+        bar.setPadding(padHoriz, padTop, padHoriz, padBottom);
+
+        int gap = SheetTheme.dpToPx(activity, 8f);
+
+        if (showShareButton) {
+            TextView[] labelRef = new TextView[1];
+            View sharePill = buildQuickActionPill(
+                    activity,
+                    themeSettings,
+                    IconView.IconType.UPLOAD,
+                    totalCount > 1 ? "Share All" : "Share",
+                    labelRef,
+                    v -> {
+                        dialog.dismiss();
+                        if (isSelectionMode[0] && !selectedIndices.isEmpty()) {
+                            if (selectedIndices.size() == 1) {
+                                listener.onShareItem(selectedIndices.iterator().next());
+                            } else {
+                                listener.onShareItems(new ArrayList<>(selectedIndices));
+                            }
+                        } else if (totalCount == 1) {
+                            listener.onShareItem(0);
+                        } else {
+                            List<Integer> allIndices = new ArrayList<>(totalCount);
+                            for (int i = 0; i < totalCount; i++) {
+                                allIndices.add(i);
+                            }
+                            listener.onShareItems(allIndices);
+                        }
+                    }
+            );
+            shareLabelOut[0] = labelRef[0];
+            bar.addView(sharePill, new LinearLayout.LayoutParams(
+                    0,
+                    SheetTheme.dpToPx(activity, 40f),
+                    1f
+            ));
+        }
+
+        if (showExternalButton) {
+            View externalPill = buildQuickActionPill(
+                    activity,
+                    themeSettings,
+                    IconView.IconType.EXTERNAL_LINK,
+                    "External app",
+                    null,
+                    v -> {
+                        dialog.dismiss();
+                        if (isSelectionMode[0] && selectedIndices.size() == 1) {
+                            listener.onOpenExternal(selectedIndices.iterator().next());
+                        } else {
+                            listener.onOpenExternalAll();
+                        }
+                    }
+            );
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0,
+                    SheetTheme.dpToPx(activity, 40f),
+                    1f
+            );
+            if (showShareButton) {
+                lp.setMarginStart(gap);
+            }
+            bar.addView(externalPill, lp);
+        }
+
+        return bar;
+    }
+
+    private static View buildQuickActionPill(
+            Context context,
+            SheetTheme.Palette themeSettings,
+            IconView.IconType iconType,
+            String labelText,
+            TextView[] labelOut,
+            View.OnClickListener onClick
+    ) {
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER);
+        int padH = SheetTheme.dpToPx(context, 12f);
+        pill.setPadding(padH, 0, padH, 0);
+
+        float radius = SheetTheme.dpToPx(context, 20f);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(radius);
+        bg.setColor(themeSettings.surfaceVariant(context));
+
+        GradientDrawable mask = new GradientDrawable();
+        mask.setCornerRadius(radius);
+        mask.setColor(Color.BLACK);
+
+        pill.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(themeSettings.rippleColor(context)),
+                bg,
+                mask
+        ));
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        pill.setOnClickListener(onClick);
+
+        int fgColor = themeSettings.primaryText(context);
+        IconView icon = new IconView(context, iconType, fgColor);
+        int iconSize = SheetTheme.dpToPx(context, 16f);
+        pill.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+
+        TextView label = new TextView(context);
+        label.setText(labelText);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        label.setTypeface(SheetTheme.typeface(Typeface.DEFAULT_BOLD));
+        label.setTextColor(fgColor);
+        label.setSingleLine(true);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        labelLp.setMarginStart(SheetTheme.dpToPx(context, 6f));
+        pill.addView(label, labelLp);
+        if (labelOut != null && labelOut.length > 0) {
+            labelOut[0] = label;
+        }
+        return pill;
+    }
+
     private static void bindTrailingActions(
             Activity activity,
             ListItem itemRow,
@@ -958,11 +1161,12 @@ public final class MediaPickerDialog {
             SheetTheme.Palette themeSettings,
             boolean showResolutionButton,
             boolean showCopyLinkButton,
+            boolean showShareButton,
             BottomSheetView dialog,
             Listener<?> listener
     ) {
-        boolean showResolutions = showResolutionButton && item.resolutionOptions().size() > 1;
-        if (!showResolutions && !showCopyLinkButton) {
+        boolean showResolutions = showResolutionButton && (item.resolutionOptions().size() > 1 || isVideo(item));
+        if (!showResolutions && !showCopyLinkButton && !showShareButton) {
             itemRow.setTrailingView(null);
             return;
         }
@@ -976,6 +1180,17 @@ public final class MediaPickerDialog {
                     v -> {
                         dialog.dismiss();
                         listener.onShowResolutions(itemIndex);
+                    }
+            );
+        }
+        if (showShareButton) {
+            itemRow.addTrailingIconButton(
+                    row,
+                    IconView.IconType.UPLOAD,
+                    themeSettings.secondaryText(activity),
+                    v -> {
+                        dialog.dismiss();
+                        listener.onShareItem(itemIndex);
                     }
             );
         }
@@ -995,13 +1210,31 @@ public final class MediaPickerDialog {
 
     public static boolean isImage(MediaPickerItem item) {
         if (item == null) return false;
-        if (item.mimeType() != null && item.mimeType().startsWith("image/")) return true;
-        if (item.label() != null && item.label().equalsIgnoreCase("image")) return true;
+        String mimeType = item.mimeType();
+        if (mimeType != null) {
+            if (mimeType.equalsIgnoreCase("image/gif")) return false;
+            if (mimeType.startsWith("image/")) return true;
+        }
+        String label = item.label();
+        if (label != null) {
+            if (label.toLowerCase(Locale.ROOT).contains("gif")) return false;
+            if (label.equalsIgnoreCase("image")) return true;
+        }
         if (item.extension() != null) {
             String ext = item.extension().toLowerCase(Locale.ROOT);
             return ext.equals("jpg") || ext.equals("jpeg") || ext.equals("png") || ext.equals("webp");
         }
         return false;
+    }
+
+    private static boolean isVideo(MediaPickerItem item) {
+        if (item == null) return false;
+        String mimeType = item.mimeType();
+        if (mimeType != null && mimeType.equalsIgnoreCase("image/gif")) return false;
+        String label = item.label();
+        if (label != null && label.toLowerCase(Locale.ROOT).contains("gif")) return false;
+        if (mimeType != null && mimeType.toLowerCase(Locale.ROOT).startsWith("video/")) return true;
+        return label != null && label.toLowerCase(Locale.ROOT).contains("video");
     }
 
     public static int resolveGridColumns(int itemCount, float screenWidthDp, String settingValue) {
@@ -1472,6 +1705,7 @@ public final class MediaPickerDialog {
                 int itemIndex,
                 boolean showResolutionButton,
                 boolean showCopyLinkButton,
+                boolean showShareButton,
                 BottomSheetView dialog,
                 Listener<?> listener,
                 Runnable onToggleSelection
@@ -1529,13 +1763,16 @@ public final class MediaPickerDialog {
                     topRightContainer.setVisibility(View.GONE);
                     return;
                 }
-                boolean showResolutions = showResolutionButton && item.resolutionOptions().size() > 1;
-                if (!showResolutions && !showCopyLinkButton) {
+                boolean showResolutions = showResolutionButton && (item.resolutionOptions().size() > 1 || isVideo(item));
+                boolean showTileShare = showShareButton
+                        && (!compact || (showResolutions ? 1 : 0) + (showCopyLinkButton ? 1 : 0) <= 1);
+                if (!showResolutions && !showCopyLinkButton && !showTileShare) {
                     topRightContainer.setVisibility(View.GONE);
                     return;
                 }
                 topRightContainer.setVisibility(View.VISIBLE);
                 int btnGap = SheetTheme.dpToPx(context, compact ? 4f : 6f);
+                boolean hasPrecedingButton = false;
 
                 if (showResolutions) {
                     View resBtn = buildOverlayActionButton(
@@ -1548,6 +1785,26 @@ public final class MediaPickerDialog {
                             }
                     );
                     topRightContainer.addView(resBtn);
+                    hasPrecedingButton = true;
+                }
+
+                if (showTileShare) {
+                    View shareBtn = buildOverlayActionButton(
+                            context,
+                            IconView.IconType.UPLOAD,
+                            compact,
+                            v -> {
+                                dialog.dismiss();
+                                listener.onShareItem(itemIndex);
+                            }
+                    );
+                    if (hasPrecedingButton) {
+                        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) shareBtn.getLayoutParams();
+                        lp.setMarginStart(btnGap);
+                        shareBtn.setLayoutParams(lp);
+                    }
+                    topRightContainer.addView(shareBtn);
+                    hasPrecedingButton = true;
                 }
 
                 if (showCopyLinkButton) {
@@ -1561,7 +1818,7 @@ public final class MediaPickerDialog {
                                 Utils.showToastShort("Link copied");
                             }
                     );
-                    if (showResolutions) {
+                    if (hasPrecedingButton) {
                         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) copyBtn.getLayoutParams();
                         lp.setMarginStart(btnGap);
                         copyBtn.setLayoutParams(lp);

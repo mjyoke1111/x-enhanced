@@ -78,19 +78,54 @@ public final class NativeDownloadRouter {
         Context context = Utils.getContext();
         if (context == null) return false;
 
+        boolean isGifSource = DownloadRemuxer.isGifSourceUrl(url);
+        boolean exportAsGif = DownloadSettings.exportGifAsAnimatedGif() && isGifSource;
+        boolean exportAsWebp = !exportAsGif && DownloadSettings.isAnimatedWebpMode() && isGifSource;
+        String effectiveMime = exportAsGif ? "image/gif" : (exportAsWebp ? "image/webp" : mimeType);
+
         final NewXDownloadFolders.MediaKind kind;
         try {
-            kind = NewXDownloadFolders.mediaKindFor(mimeType);
+            kind = NewXDownloadFolders.mediaKindFor(effectiveMime);
         } catch (IllegalArgumentException exception) {
             return false;
         }
 
-        // A folder the user has not chosen, or one whose grant is gone, is not routed: the
-        // native flow stays the fallback and the framework handles its own error reporting.
-        if (!NewXDownloadFolders.isConfigured(context, kind)) return false;
+        // Fast non-IPC check: if no folder URI is configured at all, let NewX's stock flow handle
+        // it. Full SAF permission checks and post.toString() run off the UI thread below.
+        if (NewXDownloadFolders.treeUri(kind) == null) return false;
 
-        String postText = post == null ? null : post.toString();
+        Context applicationContext = context.getApplicationContext();
+        Context safeContext = applicationContext != null ? applicationContext : context;
+        ENQUEUE_EXECUTOR.execute(() ->
+                resolveAndEnqueue(safeContext, post, kind, url, effectiveMime, exportAsGif, exportAsWebp, contextual));
+        return true;
+    }
+
+    private static void resolveAndEnqueue(
+            Context context,
+            Object post,
+            NewXDownloadFolders.MediaKind kind,
+            String url,
+            String mimeType,
+            boolean exportAsGif,
+            boolean exportAsWebp,
+            boolean contextual
+    ) {
+        String postText = null;
+        try {
+            postText = post == null ? null : post.toString();
+        } catch (RuntimeException exception) {
+            NewXLogger.printException(() -> "Failed to serialize post for native download", exception);
+        }
         String username = NewXUtils.sourceUsername(postText);
+
+        if (!NewXDownloadFolders.isConfigured(context, kind)) {
+            NewXDownloadFolders.captureDestination(context, kind, "native-route/unusable");
+            NewXDownloadFolders.invalidate(kind);
+            postStatus(InlineDownloadButton.FOLDER_LOST_MESSAGE, username);
+            return;
+        }
+
         String template = DownloadSettings.filenameTemplate();
         DownloadFileName.PostContext postContext = DownloadFileName.PostContext.fromText(postText);
         int index = 0;
@@ -107,24 +142,22 @@ public final class NativeDownloadRouter {
             NewXLogger.printException(
                     () -> "Failed to resolve the NewX native download media position", exception);
         }
+        String extension = exportAsGif ? "gif" : (exportAsWebp ? "webp" : extensionFor(mimeType, url));
         String fileName = DownloadFileName.render(
                 template,
                 postContext,
                 index,
                 mediaCount,
-                extensionFor(mimeType, url)
+                extension
         );
-
-        Context applicationContext = context.getApplicationContext();
-        Context safeContext = applicationContext != null ? applicationContext : context;
-        ENQUEUE_EXECUTOR.execute(() ->
-                enqueue(safeContext, kind, fileName, url, mimeType, username));
-        return true;
+        List<String> subpath = NewXDownloadFolders.authorSubpath(postContext.screenName);
+        enqueue(context, kind, subpath, fileName, url, mimeType, username);
     }
 
     private static void enqueue(
             Context context,
             NewXDownloadFolders.MediaKind kind,
+            List<String> subpath,
             String fileName,
             String url,
             String mimeType,
@@ -155,7 +188,7 @@ public final class NativeDownloadRouter {
                     url,
                     fallbacks,
                     destinationTree,
-                    Collections.emptyList(),
+                    subpath,
                     fileName,
                     mimeType,
                     policy,
@@ -189,6 +222,9 @@ public final class NativeDownloadRouter {
      * path with several formats); the MIME type covers URLs without a usable suffix.
      */
     static String extensionFor(String mimeType, String url) {
+        if ("image/gif".equalsIgnoreCase(mimeType) && DownloadRemuxer.isGifSourceUrl(url)) {
+            return "gif";
+        }
         String fromUrl = extensionFromUrl(url);
         if (fromUrl != null) return fromUrl;
         if (mimeType == null) return "bin";
@@ -218,22 +254,56 @@ public final class NativeDownloadRouter {
         return DownloadFileName.sanitizeSegment(subtype, "bin");
     }
 
-    private static String extensionFromUrl(String url) {
+    static String extensionFromUrl(String url) {
         if (url == null) return null;
+
+        String formatParam = queryFormatParam(url);
+        if (formatParam != null) {
+            return "jpeg".equals(formatParam) ? "jpg" : formatParam;
+        }
 
         int end = url.length();
         int query = url.indexOf('?');
         if (query >= 0) end = query;
         int fragment = url.indexOf('#');
         if (fragment >= 0 && fragment < end) end = fragment;
+        int lastSlash = url.lastIndexOf('/', end - 1);
         int dot = url.lastIndexOf('.', end - 1);
-        if (dot < 0 || dot >= end - 1) return null;
+        if (dot <= lastSlash || dot >= end - 1) return null;
 
         String candidate = url.substring(dot + 1, end);
         if (candidate.length() > 5) return null;
         for (int index = 0; index < candidate.length(); index++) {
             if (!Character.isLetterOrDigit(candidate.charAt(index))) return null;
         }
-        return candidate.toLowerCase(Locale.ROOT);
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        return "jpeg".equals(lower) ? "jpg" : lower;
+    }
+
+    private static String queryFormatParam(String url) {
+        int queryStart = url.indexOf('?');
+        if (queryStart < 0) return null;
+        int fragmentStart = url.indexOf('#', queryStart + 1);
+        int queryEnd = fragmentStart >= 0 ? fragmentStart : url.length();
+        int cursor = queryStart + 1;
+        while (cursor < queryEnd) {
+            int amp = url.indexOf('&', cursor);
+            int partEnd = (amp >= 0 && amp < queryEnd) ? amp : queryEnd;
+            if (partEnd - cursor > 7 && url.regionMatches(true, cursor, "format=", 0, 7)) {
+                String value = url.substring(cursor + 7, partEnd).trim();
+                if (!value.isEmpty() && value.length() <= 5) {
+                    boolean valid = true;
+                    for (int i = 0; i < value.length(); i++) {
+                        if (!Character.isLetterOrDigit(value.charAt(i))) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if (valid) return value.toLowerCase(Locale.ROOT);
+                }
+            }
+            cursor = partEnd + 1;
+        }
+        return null;
     }
 }

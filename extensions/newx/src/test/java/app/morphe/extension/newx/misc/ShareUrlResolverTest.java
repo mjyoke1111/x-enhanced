@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 
 import app.morphe.extension.crimera.settings.SettingsRegistry;
 import app.morphe.extension.shared.settings.BooleanSetting;
+import app.morphe.extension.shared.settings.StringSetting;
 
 import org.junit.After;
 import org.junit.Before;
@@ -16,17 +17,24 @@ public final class ShareUrlResolverTest {
     private static final String PERMANENT_LINKS_SETTING = "newx.links.permanent_share_links";
     private static final String REMOVE_SHARE_TRACKING_QUERY_SETTING =
             "newx.links.remove_share_tracking_query";
+    private static final String CUSTOM_DOMAIN_SETTING = "newx.content.custom_sharing_domain";
+    private static final String CUSTOM_DOMAIN_PRESET_SETTING =
+            "newx.links.custom_sharing_domain_preset";
 
     @Before
     public void clearPermanentLinksSetting() throws ReflectiveOperationException {
         settings().remove(PERMANENT_LINKS_SETTING);
         settings().remove(REMOVE_SHARE_TRACKING_QUERY_SETTING);
+        settings().remove(CUSTOM_DOMAIN_SETTING);
+        settings().remove(CUSTOM_DOMAIN_PRESET_SETTING);
     }
 
     @After
     public void removePermanentLinksSetting() throws ReflectiveOperationException {
         settings().remove(PERMANENT_LINKS_SETTING);
         settings().remove(REMOVE_SHARE_TRACKING_QUERY_SETTING);
+        settings().remove(CUSTOM_DOMAIN_SETTING);
+        settings().remove(CUSTOM_DOMAIN_PRESET_SETTING);
     }
 
     @Test
@@ -117,6 +125,70 @@ public final class ShareUrlResolverTest {
         assertEquals(
                 "https://x.com/jack",
                 ShareUrlResolver.rewriteProfileUrl("https://x.com/jack", new Object())
+        );
+    }
+
+    @Test
+    public void stripsExtendedTrackingParamsPreservesFragmentAndHandlesSubdomains()
+            throws ReflectiveOperationException {
+        settings().put(
+                REMOVE_SHARE_TRACKING_QUERY_SETTING,
+                new BooleanSetting(REMOVE_SHARE_TRACKING_QUERY_SETTING, true, false)
+        );
+        String url = "https://www.x.com/jack/status/1234567890" +
+                "?t=abc&s=20&a=1&ref_src=twsrc&ref_url=https%3A%2F%2Fx.com&mx=2" +
+                "&utm_source=x&utm_medium=social&fbclid=fb1&gclid=gc1&si=si1&igsh=ig1&keep=yes#frag";
+
+        assertEquals(
+                "https://www.x.com/jack/status/1234567890?keep=yes#frag",
+                ShareUrlResolver.rewriteSharedUrl(url)
+        );
+        assertEquals(
+                "https://mobile.twitter.com/jack/status/1234567890#top",
+                ShareUrlResolver.rewriteSharedUrl(
+                        "https://mobile.twitter.com/jack/status/1234567890?t=tok&utm_campaign=c#top"
+                )
+        );
+        assertEquals("fxtwitter.com", ShareUrlResolver.normalizeCustomDomain("HTTPS://fxtwitter.com///"));
+        org.junit.Assert.assertTrue(ShareUrlResolver.isValidCustomDomain("HTTPS://fxtwitter.com/"));
+    }
+
+    @Test
+    public void rewritesProfileUrlTrackingAndDomainEvenWhenPermanentLinksOff()
+            throws ReflectiveOperationException {
+        settings().put(
+                REMOVE_SHARE_TRACKING_QUERY_SETTING,
+                new BooleanSetting(REMOVE_SHARE_TRACKING_QUERY_SETTING, true, false)
+        );
+        StringSetting preset = new StringSetting(CUSTOM_DOMAIN_PRESET_SETTING, "custom");
+        settings().put(CUSTOM_DOMAIN_PRESET_SETTING, preset);
+        preset.save("fxtwitter.com");
+
+        assertEquals(
+                "https://fxtwitter.com/jack#bio",
+                ShareUrlResolver.rewriteProfileUrl("https://www.x.com/jack?t=tok&s=09#bio", null)
+        );
+    }
+
+    @Test
+    public void customPresetOverridesOrFallsBackToCustomDomainText()
+            throws ReflectiveOperationException {
+        StringSetting preset = new StringSetting(CUSTOM_DOMAIN_PRESET_SETTING, "custom");
+        settings().put(CUSTOM_DOMAIN_PRESET_SETTING, preset);
+        StringSetting custom = new StringSetting(CUSTOM_DOMAIN_SETTING, "");
+        settings().put(CUSTOM_DOMAIN_SETTING, custom);
+
+        preset.save("vxtwitter.com");
+        assertEquals(
+                "https://vxtwitter.com/jack/status/12345",
+                ShareUrlResolver.rewriteSharedUrl("https://x.com/jack/status/12345")
+        );
+
+        preset.save("custom");
+        custom.save("fixupx.com");
+        assertEquals(
+                "https://fixupx.com/jack/status/12345",
+                ShareUrlResolver.rewriteSharedUrl("https://x.com/jack/status/12345")
         );
     }
 

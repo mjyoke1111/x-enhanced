@@ -49,6 +49,30 @@ val newXHideVerifiedPostsPatch =
                                 defaultValue = false,
                             )
                         toggle(
+                            id = "newx.content.verified_account_filtering.hide_blue",
+                            strings = settingStrings("piko_newx_hide_verified_blue"),
+                            order = 210,
+                            defaultValue = false,
+                        )
+                        toggle(
+                            id = "newx.content.verified_account_filtering.hide_business",
+                            strings = settingStrings("piko_newx_hide_verified_business"),
+                            order = 220,
+                            defaultValue = false,
+                        )
+                        toggle(
+                            id = "newx.content.verified_account_filtering.hide_government",
+                            strings = settingStrings("piko_newx_hide_verified_government"),
+                            order = 230,
+                            defaultValue = false,
+                        )
+                        toggle(
+                            id = "newx.content.hide_verified_allow_followed",
+                            strings = settingStrings("piko_newx_hide_verified_allow_followed"),
+                            order = 240,
+                            defaultValue = true,
+                        )
+                        toggle(
                             id = "newx.content.verified_account_filtering.filtered_replies_menu",
                             strings = settingStrings("piko_newx_verified_account_filtered_replies_menu"),
                             order = 250,

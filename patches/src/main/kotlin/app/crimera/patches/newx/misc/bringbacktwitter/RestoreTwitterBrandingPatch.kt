@@ -17,10 +17,13 @@ import app.morphe.patcher.methodCall
 import app.morphe.patcher.string
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.deleteResource
+import app.morphe.patcher.patch.listApkEntries
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceFile
 import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.patch.resourceXmlOrNull
+import java.io.File
 import app.morphe.patcher.xml.ResourceXml
 import app.morphe.patcher.xml.XmlElement
 import app.morphe.patcher.util.getReference
@@ -525,7 +528,7 @@ val bringBackTwitterPatch =
 
             // endregion
 
-            listOf("mipmap-anydpi", "mipmap-anydpi-v26").forEach { dir ->
+            listOf("mipmap-anydpi", "mipmap-anydpi-v21", "mipmap-anydpi-v26").forEach { dir ->
                 listOf("ic_launcher.xml", "ic_launcher_round.xml").forEach { file ->
                     resourceXmlOrNull("res/$dir/$file")?.use { doc ->
                         doc.elements("foreground").firstOrNull()
@@ -536,15 +539,12 @@ val bringBackTwitterPatch =
                 }
             }
 
+            val mipmapEntries = listApkEntries("res/mipmap-").toSet()
             sizes.forEach { size ->
                 val twitterIcon = resourceFile("res/mipmap-$size/ic_launcher_twitter.webp")
                 val twitterRoundIcon = resourceFile("res/mipmap-$size/ic_launcher_twitter_round.webp")
-                if (twitterIcon.exists()) {
-                    twitterIcon.copyTo(resourceFile("res/mipmap-$size/ic_launcher.webp", copy = false), overwrite = true)
-                }
-                if (twitterRoundIcon.exists()) {
-                    twitterRoundIcon.copyTo(resourceFile("res/mipmap-$size/ic_launcher_round.webp", copy = false), overwrite = true)
-                }
+                replaceTwitterRasterIcon(twitterIcon, size, "ic_launcher", mipmapEntries)
+                replaceTwitterRasterIcon(twitterRoundIcon, size, "ic_launcher_round", mipmapEntries)
             }
 
             resourceXmlOrNull("res/drawable/\$splash_screen_icon_animated__0.xml")?.use { animatedSplash ->
@@ -580,6 +580,23 @@ val bringBackTwitterPatch =
             }
         }
     }
+
+private fun replaceTwitterRasterIcon(
+    source: File,
+    density: String,
+    baseName: String,
+    apkEntries: Set<String>,
+) {
+    if (!source.exists()) return
+    val pngPath = "res/mipmap-$density/$baseName.png"
+    val webpPath = "res/mipmap-$density/$baseName.webp"
+    val pngFile = resourceFile(pngPath, copy = false)
+    if (pngPath in apkEntries || pngFile.exists()) {
+        deleteResource(pngPath)
+        pngFile.delete()
+    }
+    source.copyTo(resourceFile(webpPath, copy = false), overwrite = true)
+}
 
 private fun XmlElement.styleItem(name: String): XmlElement? =
     children.firstOrNull { it.attribute("name") == name }

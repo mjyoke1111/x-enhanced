@@ -2,6 +2,8 @@ package app.morphe.extension.newx.misc;
 
 import androidx.annotation.Nullable;
 
+import java.lang.ref.WeakReference;
+
 import kotlin.jvm.functions.Function0;
 
 import app.morphe.extension.crimera.settings.SettingsRegistry;
@@ -14,7 +16,7 @@ import app.morphe.extension.shared.ResourceUtils;
  * replaces the {@code open} bodies with direct smali invokes at patch time.
  */
 public final class DrawerTabOpener {
-    private static volatile Object component;
+    private static volatile WeakReference<Object> component = new WeakReference<>(null);
 
     private static final Function0<Object> MESSAGES_CLICK =
             new Function0<Object>() {
@@ -49,7 +51,14 @@ public final class DrawerTabOpener {
     /** Injection point: captures the tab component that owns the tab change method. */
     public static void setComponent(Object tabComponent) {
         if (tabComponent == null) return;
-        component = tabComponent;
+        component = new WeakReference<>(tabComponent);
+    }
+
+    /** Returns the captured tab component if still reachable, or {@code null}. */
+    @Nullable
+    public static Object getComponent() {
+        WeakReference<Object> ref = component;
+        return ref == null ? null : ref.get();
     }
 
     /**

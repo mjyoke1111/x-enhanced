@@ -2,15 +2,15 @@ package app.morphe.extension.newx.postfilter;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -23,18 +23,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-import app.morphe.extension.shared.StringRef;
-import app.morphe.extension.newx.settings.NewXSettingsActivity;
+import app.morphe.extension.crimera.settings.CustomScreenFragment;
 import app.morphe.extension.crimera.settings.SettingsUi;
 import app.morphe.extension.crimera.ui.ButtonView;
 import app.morphe.extension.crimera.ui.DialogView;
-import app.morphe.extension.crimera.settings.CustomScreenFragment;
+import app.morphe.extension.newx.settings.NewXSettingsActivity;
 import app.morphe.extension.newx.ui.Theme;
+import app.morphe.extension.shared.StringRef;
 
 @SuppressWarnings("deprecation")
 public final class VerifiedAccountWhitelistFragment extends CustomScreenFragment {
     private final VerifiedAccountWhitelistStore store = VerifiedAccountWhitelistStore.shared();
-    private ArrayAdapter<String> adapter;
+    private WhitelistAdapter adapter;
     private TextView emptyState;
 
     @Override
@@ -69,15 +69,8 @@ public final class VerifiedAccountWhitelistFragment extends CustomScreenFragment
         list.setDividerHeight(0);
         list.setClipToPadding(false);
         list.setPadding(0, Theme.dpToPx(context, 4f), 0, Theme.dpToPx(context, 96f));
-        adapter = new ArrayAdapter<>(context, android.R.layout.simple_list_item_1);
+        adapter = new WhitelistAdapter(context, this::confirmRemove);
         list.setAdapter(adapter);
-        list.setOnItemLongClickListener((parent, view, position, id) -> {
-            String account = adapter.getItem(position);
-            if (account == null) return true;
-            store.remove(account);
-            refreshAccounts();
-            return true;
-        });
         listContainer.addView(list, matchParent());
 
         emptyState = new TextView(context);
@@ -121,6 +114,35 @@ public final class VerifiedAccountWhitelistFragment extends CustomScreenFragment
         refreshAccounts();
     }
 
+    private void confirmRemove(String account) {
+        Context context = requireContext();
+        DialogView dialog = new DialogView(context)
+                .setTitle(StringRef.str("piko_newx_verified_account_whitelist_remove_title", account))
+                .setSubtitle(StringRef.str("piko_newx_verified_account_whitelist_remove_message"));
+        dialog.getDialog().setCanceledOnTouchOutside(true);
+
+        ButtonView cancel = new ButtonView(
+                context,
+                ButtonView.ButtonStyle.TEXT,
+                StringRef.str("piko_newx_verified_account_whitelist_cancel")
+        );
+        cancel.setOnClickListener(ignored -> dialog.dismiss());
+
+        ButtonView remove = new ButtonView(
+                context,
+                ButtonView.ButtonStyle.TEXT,
+                StringRef.str("piko_newx_verified_account_whitelist_remove")
+        );
+        remove.setTextColor(Theme.error(context));
+        remove.setOnClickListener(ignored -> {
+            store.remove(account);
+            refreshAccounts();
+            dialog.dismiss();
+        });
+
+        dialog.addButton(cancel).addButton(remove).show();
+    }
+
     private void showAccountDialog() {
         Context context = requireContext();
         LinearLayout form = new LinearLayout(context);
@@ -140,7 +162,8 @@ public final class VerifiedAccountWhitelistFragment extends CustomScreenFragment
         form.addView(account, new LinearLayout.LayoutParams(-1, -2));
 
         TextView validation = SettingsUi.summaryText(context);
-        validation.setTextColor(Color.rgb(244, 33, 46));
+        validation.setTextColor(Theme.error(context));
+        validation.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         validation.setPadding(0, Theme.dpToPx(context, 8f), 0, 0);
         validation.setVisibility(View.GONE);
         form.addView(validation, new LinearLayout.LayoutParams(-1, -2));
@@ -187,9 +210,7 @@ public final class VerifiedAccountWhitelistFragment extends CustomScreenFragment
         if (adapter == null || emptyState == null) return;
         List<String> accounts = new ArrayList<>(store.snapshot());
         Collections.sort(accounts);
-        adapter.clear();
-        adapter.addAll(accounts);
-        adapter.notifyDataSetChanged();
+        adapter.submit(accounts);
         emptyState.setVisibility(accounts.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
@@ -201,5 +222,107 @@ public final class VerifiedAccountWhitelistFragment extends CustomScreenFragment
 
     private static FrameLayout.LayoutParams matchParent() {
         return new FrameLayout.LayoutParams(-1, -1);
+    }
+
+    private static final class WhitelistAdapter extends BaseAdapter {
+        interface RemoveListener {
+            void onRemove(String account);
+        }
+
+        private final Context context;
+        private final RemoveListener listener;
+        private List<String> accounts = Collections.emptyList();
+
+        WhitelistAdapter(Context context, RemoveListener listener) {
+            this.context = context;
+            this.listener = listener;
+        }
+
+        void submit(List<String> updated) {
+            accounts = updated;
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public int getCount() {
+            return accounts.size();
+        }
+
+        @Override
+        public String getItem(int position) {
+            return accounts.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return accounts.get(position).hashCode();
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            RowHolder holder;
+            if (convertView instanceof LinearLayout && convertView.getTag() instanceof RowHolder existing) {
+                holder = existing;
+            } else {
+                holder = createRow();
+                convertView = holder.root;
+                convertView.setTag(holder);
+            }
+            String account = getItem(position);
+            holder.label.setText(account);
+            holder.removeButton.setContentDescription(
+                    StringRef.str("piko_newx_verified_account_whitelist_remove_action", account)
+            );
+            holder.removeButton.setOnClickListener(ignored -> listener.onRemove(account));
+            holder.root.setOnLongClickListener(ignored -> {
+                listener.onRemove(account);
+                return true;
+            });
+            return convertView;
+        }
+
+        private RowHolder createRow() {
+            LinearLayout root = new LinearLayout(context);
+            root.setOrientation(LinearLayout.HORIZONTAL);
+            root.setGravity(Gravity.CENTER_VERTICAL);
+            root.setMinimumHeight(Theme.dpToPx(context, 56f));
+            root.setPadding(
+                    Theme.dpToPx(context, 24f),
+                    Theme.dpToPx(context, 8f),
+                    Theme.dpToPx(context, 16f),
+                    Theme.dpToPx(context, 8f)
+            );
+            SettingsUi.applyRippleBackground(root);
+
+            TextView label = SettingsUi.titleText(context);
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0, -2, 1f);
+            labelParams.setMarginEnd(Theme.dpToPx(context, 12f));
+            root.addView(label, labelParams);
+
+            ButtonView remove = new ButtonView(
+                    context,
+                    ButtonView.ButtonStyle.TEXT,
+                    StringRef.str("piko_newx_verified_account_whitelist_remove")
+            );
+            remove.setTextColor(Theme.error(context));
+            remove.setMinimumHeight(Theme.dpToPx(context, 48f));
+            root.addView(remove, new LinearLayout.LayoutParams(-2, -2));
+
+            return new RowHolder(root, label, remove);
+        }
+
+        private static final class RowHolder {
+            final LinearLayout root;
+            final TextView label;
+            final ButtonView removeButton;
+
+            RowHolder(LinearLayout root, TextView label, ButtonView removeButton) {
+                this.root = root;
+                this.label = label;
+                this.removeButton = removeButton;
+            }
+        }
     }
 }

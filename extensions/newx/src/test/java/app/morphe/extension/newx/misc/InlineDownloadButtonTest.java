@@ -12,6 +12,7 @@ import static org.junit.Assert.fail;
 import app.morphe.extension.crimera.downloader.engine.DestinationLoss;
 import app.morphe.extension.crimera.settings.SettingsRegistry;
 import app.morphe.extension.shared.settings.BooleanSetting;
+import app.morphe.extension.shared.settings.StringSetting;
 
 import org.junit.After;
 import org.junit.Before;
@@ -20,6 +21,7 @@ import org.junit.Test;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -666,6 +668,180 @@ public final class InlineDownloadButtonTest {
                 DownloadFileName.render("{userName}_{id}.{ext}", post, 0, 1, "jpg"));
         assertEquals("jack_1234567890123456789.jpg",
                 DownloadFileName.render("{userName}_{id}", post, 0, 1, "jpg"));
+    }
+
+    @Test
+    public void multiMediaSuffixIsInsertedBeforeExplicitExtension() {
+        DownloadFileName.PostContext post = DownloadFileName.PostContext.sample();
+
+        assertEquals("jack_1234567890123456789_1.jpg",
+                DownloadFileName.render("{userName}_{id}.{ext}", post, 0, 3, "jpg"));
+        assertEquals("jack_1234567890123456789_2.png",
+                DownloadFileName.render("{userName}_{id}.{ext}", post, 1, 3, "png"));
+    }
+
+    @Test
+    public void missingResolutionBeforeExplicitExtensionPreservesDot() {
+        DownloadFileName.PostContext post = DownloadFileName.PostContext.sample();
+
+        assertEquals("jack_1234567890123456789.jpg",
+                DownloadFileName.render("{userName}_{id}_{resolution}.{ext}", post, 0, 1, "jpg", null));
+        assertEquals("jack_1234567890123456789_1920x1080.jpg",
+                DownloadFileName.render("{userName}_{id}_{resolution}.{ext}", post, 0, 1, "jpg", "1920x1080"));
+    }
+
+    @Test
+    public void unicodePreservedAndFilenameCappedTo250Utf8Bytes() {
+        DownloadFileName.PostContext unicodePost = new DownloadFileName.PostContext(
+                "12345",
+                "99",
+                "写真集探偵",
+                "日本語タイトル",
+                "2026-01-31-123456",
+                null,
+                null,
+                null);
+        assertEquals("写真集探偵_12345_日本語タイトル.jpg",
+                DownloadFileName.render("{userName}_{id}_{name}", unicodePost, 0, 1, "jpg"));
+
+        StringBuilder longCjk = new StringBuilder();
+        for (int i = 0; i < 120; i++) longCjk.append('漢'); // 360 UTF-8 bytes
+        DownloadFileName.PostContext longPost = new DownloadFileName.PostContext(
+                "98765",
+                "1",
+                "user",
+                longCjk.toString(),
+                "2026-01-31-123456",
+                null,
+                null,
+                null);
+        String rendered = DownloadFileName.render("{name}_{id}", longPost, 0, 2, "webp");
+        assertTrue(rendered.endsWith("_1.webp"));
+        assertTrue(rendered.getBytes(StandardCharsets.UTF_8).length <= DownloadFileName.MAX_FILENAME_UTF8_BYTES);
+        // Must round-trip cleanly without broken surrogate/UTF-8 boundaries.
+        assertEquals(rendered, new String(rendered.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void dateTokenAndRepostTimestampUseOriginalPost() {
+        DownloadFileName.PostContext sample = DownloadFileName.PostContext.sample();
+        assertTrue(DownloadFileName.editorTokens().contains("date"));
+        assertEquals("2026-01-31_jack_1234567890123456789.jpg",
+                DownloadFileName.render("{date}_{userName}_{id}", sample, 0, 1, "jpg"));
+
+        String repost = "ContextualPost(canonicalPost=CanonicalPost(id=200, " +
+                "timestamp=2026-09-10T23:59:59Z, " +
+                "author=MinimalUser(id=9, screenName=retweeter, name=Retweeter), media=[]), " +
+                "rePostedPost=RePostedPost(canonicalPost=CanonicalPost(id=100, " +
+                "timestamp=2026-03-14T08:15:30Z, " +
+                "author=MinimalUser(id=1, screenName=origin, name=Origin), " +
+                "media=[MediaContentImage(mediaId=1)])))";
+        DownloadFileName.PostContext context = DownloadFileName.PostContext.from(repost);
+        assertEquals("2026-03-14-081530", context.timestamp);
+        assertEquals("2026-03-14", context.date);
+        assertEquals("2026-03-14_origin_100.jpg",
+                DownloadFileName.render("{date}_{userName}_{id}", context, 0, 1, "jpg"));
+    }
+
+    @Test
+    public void pngAndWebpImagesPreserveOriginalFormatAndMime() {
+        String pngMedia = "MediaContentImage(imageUrl=https://pbs.twimg.com/media/art.png?format=png&name=large, " +
+                "originalImgHeight=1080, originalImgWidth=1920)";
+        List<InlineDownloadButton.DownloadItem> pngItems =
+                InlineDownloadButton.downloadItems(Collections.singletonList(pngMedia));
+        assertEquals(1, pngItems.size());
+        InlineDownloadButton.DownloadItem png = pngItems.get(0);
+        assertEquals("png", png.extension);
+        assertEquals("image/png", png.mimeType);
+        assertEquals("https://pbs.twimg.com/media/art.png?format=png&name=orig", png.url);
+        assertEquals("https://pbs.twimg.com/media/art.png?format=jpg&name=small", png.thumbnailUrl);
+
+        String webpMedia = "MediaContentImage(imageUrl=https://pbs.twimg.com/media/pic?format=webp&name=medium, " +
+                "originalImgHeight=800, originalImgWidth=1200)";
+        List<InlineDownloadButton.DownloadItem> webpItems =
+                InlineDownloadButton.downloadItems(Collections.singletonList(webpMedia));
+        assertEquals(1, webpItems.size());
+        InlineDownloadButton.DownloadItem webp = webpItems.get(0);
+        assertEquals("webp", webp.extension);
+        assertEquals("image/webp", webp.mimeType);
+        assertEquals("https://pbs.twimg.com/media/pic?format=webp&name=orig", webp.url);
+    }
+
+    @Test
+    public void gifModeOnlyTargetsTweetVideoAndNeverMisclassifiesAsImage() throws ReflectiveOperationException {
+        StringSetting gifFormat = new StringSetting(DownloadSettings.GIF_FORMAT, DownloadSettings.GIF_FORMAT_MP4);
+        settings().put(DownloadSettings.GIF_FORMAT, gifFormat);
+        try {
+            gifFormat.save(DownloadSettings.GIF_FORMAT_GIF);
+
+            String tweetVideoGif = "MediaContentGif(variants=[MediaVariant(" +
+                    "url=https://video.twimg.com/tweet_video/AbC123.mp4, bitRate=0, contentType=video/mp4)])";
+            InlineDownloadButton.DownloadItem gifItem =
+                    InlineDownloadButton.downloadItems(Collections.singletonList(tweetVideoGif)).get(0);
+            assertEquals("gif", gifItem.extension);
+            assertEquals("image/gif", gifItem.mimeType);
+            assertFalse(InlineDownloadButton.isImageItem(gifItem));
+            assertFalse(ResolutionChooserDialog.isImage(gifItem));
+            assertFalse(ResolutionChooserDialog.canExtractAudio(gifItem));
+
+            // Non-tweet_video GIF URLs must stay MP4 so raw MP4 bytes are never saved as .gif.
+            String nonTweetVideoGif = "MediaContentGif(variants=[MediaVariant(" +
+                    "url=https://video.twimg.com/ext_tw_video/1/vid/clip.mp4, bitRate=0, contentType=video/mp4)])";
+            InlineDownloadButton.DownloadItem fallbackItem =
+                    InlineDownloadButton.downloadItems(Collections.singletonList(nonTweetVideoGif)).get(0);
+            assertEquals("mp4", fallbackItem.extension);
+            assertEquals("video/mp4", fallbackItem.mimeType);
+
+            // Real video allows audio extraction; image does not.
+            String realVideo = "MediaContentVideo(variants=[MediaVariant(" +
+                    "url=https://video.twimg.com/ext_tw_video/1/vid/1280x720/clip.mp4, bitRate=2000000, contentType=video/mp4)])";
+            InlineDownloadButton.DownloadItem videoItem =
+                    InlineDownloadButton.downloadItems(Collections.singletonList(realVideo)).get(0);
+            assertTrue(ResolutionChooserDialog.canExtractAudio(videoItem));
+            assertFalse(ResolutionChooserDialog.isImage(videoItem));
+        } finally {
+            settings().remove(DownloadSettings.GIF_FORMAT);
+        }
+    }
+
+    @Test
+    public void quotedMediaIsUsedWhenCanonicalAndRepostedHaveNoMedia() {
+        List<?> quoted = Collections.singletonList(new ValidImageMedia());
+        List<?> own = Collections.singletonList(new ValidImageMedia());
+        assertSame(quoted, InlineDownloadButton.selectMedia(
+                Collections.emptyList(), Collections.emptyList(), quoted));
+        assertSame(own, InlineDownloadButton.selectMedia(
+                own, Collections.emptyList(), quoted));
+    }
+
+    @Test
+    public void nativeDownloadRouterHonorsFormatQueryParamAndGuardsPathSlash() {
+        assertEquals("png", NativeDownloadRouter.extensionFromUrl(
+                "https://pbs.twimg.com/media/abc?format=png&name=orig"));
+        assertEquals("webp", NativeDownloadRouter.extensionFromUrl(
+                "https://pbs.twimg.com/media/abc?name=large&format=webp"));
+        assertEquals("jpg", NativeDownloadRouter.extensionFromUrl(
+                "https://pbs.twimg.com/media/abc?format=jpeg&name=orig"));
+        assertNull(NativeDownloadRouter.extensionFromUrl("https://pbs.twimg.com/media/abc?name=orig"));
+        assertEquals("gif", NativeDownloadRouter.extensionFor(
+                "image/gif", "https://video.twimg.com/tweet_video/AbC123.mp4"));
+        assertEquals("mp4", NativeDownloadRouter.extensionFor(
+                "image/gif", "https://video.twimg.com/ext_tw_video/1/vid/clip.mp4"));
+    }
+
+    @Test
+    public void externalDownloaderRouterSelectsTargetUrlByApp() {
+        DownloadFileName.PostContext post = DownloadFileName.PostContext.sample();
+        String postUrl = ExternalDownloaderRouter.buildPostUrl(post, "https://video.twimg.com/clip.mp4");
+        assertEquals("https://x.com/jack/status/1234567890123456789", postUrl);
+        assertEquals(postUrl, ExternalDownloaderRouter.resolveTargetUrl(
+                "com.junkfood.seal", postUrl, "https://video.twimg.com/clip.mp4"));
+        assertEquals(postUrl, ExternalDownloaderRouter.resolveTargetUrl(
+                "com.deniscerri.ytdl", postUrl, "https://video.twimg.com/clip.mp4"));
+        assertEquals("https://video.twimg.com/clip.mp4", ExternalDownloaderRouter.resolveTargetUrl(
+                "idm.internet.download.manager", postUrl, "https://video.twimg.com/clip.mp4"));
+        assertEquals("Seal", ExternalDownloaderRouter.displayNameForPackage("com.junkfood.seal"));
+        assertNull(ExternalDownloaderRouter.displayNameForPackage("com.unknown.app"));
     }
 
     @Test

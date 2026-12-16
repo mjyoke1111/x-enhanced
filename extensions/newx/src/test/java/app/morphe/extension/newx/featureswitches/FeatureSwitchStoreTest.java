@@ -120,7 +120,78 @@ public final class FeatureSwitchStoreTest {
                 "flag", FeatureSwitchStore.ValueType.BOOLEAN, false, Boolean.class));
         FeatureSwitchStore.Entry entry = store.snapshot("").get(0);
         assertFalse(entry.isOverridden());
+        assertFalse(entry.hasUserOverride());
+        assertTrue(entry.hasMismatchedUserOverride());
+        assertEquals(FeatureSwitchStore.ValueType.STRING, entry.getMismatchedOverrideType());
         assertEquals(FeatureSwitchStore.ValueType.BOOLEAN, entry.getType());
+
+        store.removeOverride("flag");
+        assertFalse(store.snapshot("").get(0).hasMismatchedUserOverride());
+    }
+
+    @Test
+    public void deserializationRejectsMalformedTypesAndNonFiniteNumbers() {
+        assertThrows(IllegalArgumentException.class, () -> FeatureSwitchStore.deserialize(
+                "{\"version\":1,\"overrides\":[{\"key\":\"b\",\"type\":\"BOOLEAN\",\"value\":\"true\"}]}"
+        ));
+        assertThrows(IllegalArgumentException.class, () -> FeatureSwitchStore.deserialize(
+                "{\"version\":1,\"overrides\":[{\"key\":\"i\",\"type\":\"INT\",\"value\":\"42\"}]}"
+        ));
+        assertThrows(IllegalArgumentException.class, () -> FeatureSwitchStore.deserialize(
+                "{\"version\":1,\"overrides\":[{\"key\":\"i\",\"type\":\"INT\",\"value\":1.5}]}"
+        ));
+        assertThrows(IllegalArgumentException.class, () -> FeatureSwitchStore.deserialize(
+                "{\"version\":1,\"overrides\":[{\"key\":\"l\",\"type\":\"STRING_LIST\",\"value\":[123]}]}"
+        ));
+        assertThrows(IllegalArgumentException.class, () -> FeatureSwitchStore.deserialize(
+                "{\"version\":1,\"overrides\":[{\"key\":\"d\",\"type\":\"DOUBLE\",\"value\":\"NaN\"}]}"
+        ));
+    }
+
+    @Test
+    public void ensureLoadedSkipsSingleCorruptEntryWithoutDroppingValidOverrides() {
+        MemoryPersistence persistence = new MemoryPersistence();
+        persistence.write("{\"version\":1,\"overrides\":["
+                + "{\"key\":\"good_flag\",\"type\":\"BOOLEAN\",\"value\":true},"
+                + "{\"key\":\"bad_flag\",\"type\":\"BOOLEAN\",\"value\":\"not_a_bool\"},"
+                + "{\"key\":\"good_int\",\"type\":\"INT\",\"value\":9}"
+                + "]}");
+
+        FeatureSwitchStore store = new FeatureSwitchStore(persistence);
+        assertTrue(store.resolve("good_flag", FeatureSwitchStore.ValueType.BOOLEAN, false, Boolean.class));
+        assertEquals(Integer.valueOf(9), store.resolve("good_int", FeatureSwitchStore.ValueType.INT, 0, Integer.class));
+        assertFalse(store.resolve("bad_flag", FeatureSwitchStore.ValueType.BOOLEAN, false, Boolean.class));
+    }
+
+    @Test
+    public void settingBackedOverridesApplyWhenEnabledAndYieldToUserOverrides() {
+        String settingId = "newx.test.setting_backed";
+        String flagA = "piko_test_setting_flag_a";
+        String flagB = "piko_test_setting_flag_b";
+        FeatureSwitchStore.registerSettingOverrides(settingId + "=" + flagA + "," + flagB, false);
+
+        boolean[] enabled = new boolean[]{false};
+        FeatureSwitchStore store = new FeatureSwitchStore(
+                new MemoryPersistence(),
+                new MemoryPersistence(),
+                id -> settingId.equals(id) && enabled[0]
+        );
+
+        // Inactive when setting toggle is off.
+        assertTrue(store.resolve(flagA, FeatureSwitchStore.ValueType.BOOLEAN, true, Boolean.class));
+        assertFalse(store.snapshot(flagA).get(0).isOverridden());
+
+        // Active when setting toggle is on.
+        enabled[0] = true;
+        assertFalse(store.resolve(flagA, FeatureSwitchStore.ValueType.BOOLEAN, true, Boolean.class));
+        assertFalse(store.resolve(flagB, FeatureSwitchStore.ValueType.BOOLEAN, true, Boolean.class));
+        assertTrue(store.snapshot(flagA).get(0).isOverridden());
+        assertFalse(store.snapshot(flagA).get(0).hasUserOverride());
+
+        // Persisted user override still takes precedence.
+        store.setOverride(flagA, FeatureSwitchStore.ValueType.BOOLEAN, true);
+        assertTrue(store.resolve(flagA, FeatureSwitchStore.ValueType.BOOLEAN, true, Boolean.class));
+        assertTrue(store.snapshot(flagA).get(0).hasUserOverride());
     }
 
     @Test

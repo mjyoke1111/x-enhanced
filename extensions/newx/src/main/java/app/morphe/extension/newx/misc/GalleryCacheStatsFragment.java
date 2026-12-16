@@ -2,7 +2,6 @@ package app.morphe.extension.newx.misc;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -90,7 +89,6 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
         clear.setOnClickListener(ignored -> confirmClear());
         buttons.addView(clear, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        loadStats();
         return scroll;
     }
 
@@ -135,27 +133,35 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
             if (current == null || destroyed) return;
             current.runOnUiThread(() -> {
                 if (destroyed) return;
-                render(finalDisk, finalSession);
+                render(finalDisk, finalSession, "");
             });
         }).start();
     }
 
-    private void render(MediaDiskCache.Stats disk, MediaThumbnailLoader.SessionStats session) {
+    private void render(
+            MediaDiskCache.Stats disk,
+            MediaThumbnailLoader.SessionStats session,
+            @Nullable String statusMessage
+    ) {
+        Activity activity = getActivity();
+        if (activity == null || destroyed || rows == null) return;
         rows.removeAllViews();
-        Context context = requireContext();
         List<CharSequence> diskRows = diskRows(disk);
         List<CharSequence> sessionRows = sessionRows(session);
         addSection(
+                activity,
                 StringRef.str("piko_newx_gallery_cache_disk_title"),
                 diskRows.isEmpty()
                         ? Collections.singletonList(StringRef.str("piko_newx_gallery_cache_empty"))
                         : diskRows
         );
         addSection(
+                activity,
                 StringRef.str("piko_newx_gallery_cache_session_title"),
                 sessionRows
         );
         addSection(
+                activity,
                 StringRef.str("piko_newx_gallery_cache_limits_title"),
                 Collections.singletonList(StringRef.str(
                         "piko_newx_gallery_cache_limits",
@@ -164,17 +170,18 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
                         formatBytes(MediaDiskCache.MAX_READ_BYTES)
                 ))
         );
-        setStatus("");
+        setStatus(statusMessage != null ? statusMessage : "");
     }
 
-    private void addSection(CharSequence title, List<CharSequence> lines) {
-        Context context = requireContext();
-        TextView header = SettingsUi.titleText(context);
-        header.setText(title);
-        LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(-1, -2);
-        headerParams.topMargin = rows.getChildCount() == 0 ? 0 : Theme.dpToPx(context, 16f);
-        headerParams.bottomMargin = Theme.dpToPx(context, 4f);
-        rows.addView(header, headerParams);
+    private void addSection(Context context, CharSequence title, List<CharSequence> lines) {
+        TextView header = Theme.sectionHeader(context, title);
+        header.setPadding(
+                0,
+                rows.getChildCount() == 0 ? 0 : Theme.dpToPx(context, 16f),
+                0,
+                Theme.dpToPx(context, 6f)
+        );
+        rows.addView(header, new LinearLayout.LayoutParams(-1, -2));
         for (CharSequence line : lines) {
             TextView row = SettingsUi.summaryText(context);
             row.setText(line);
@@ -182,7 +189,7 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
             params.topMargin = Theme.dpToPx(context, 2f);
             rows.addView(row, params);
         }
-        rows.addView(SettingsUi.divider(requireContext()));
+        rows.addView(SettingsUi.divider(context));
     }
 
     private static List<CharSequence> diskRows(MediaDiskCache.Stats disk) {
@@ -263,7 +270,7 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
                 ButtonView.ButtonStyle.TEXT,
                 StringRef.str("piko_newx_gallery_cache_clear")
         );
-        clear.setTextColor(Color.rgb(244, 33, 46));
+        clear.setTextColor(Theme.error(activity));
         clear.setOnClickListener(ignored -> {
             dialog.dismiss();
             clearCache();
@@ -282,29 +289,36 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
         setStatus(StringRef.str("piko_newx_gallery_cache_loading").toString());
         new Thread(() -> {
             int deleted;
+            MediaDiskCache.Stats disk;
+            MediaThumbnailLoader.SessionStats session;
             try {
-                deleted = MediaDiskCache.clear(cacheDir(context));
+                File dir = cacheDir(context);
+                deleted = MediaDiskCache.clear(dir);
+                MediaThumbnailLoader.clearMemoryCache();
+                disk = MediaDiskCache.stats(dir);
+                session = MediaThumbnailLoader.sessionStats();
             } catch (Throwable t) {
                 postFailed();
                 return;
             }
             int finalDeleted = deleted;
+            MediaDiskCache.Stats finalDisk = disk;
+            MediaThumbnailLoader.SessionStats finalSession = session;
             Activity current = getActivity();
             if (current == null || destroyed) return;
             current.runOnUiThread(() -> {
                 if (destroyed) return;
-                setStatus(StringRef.str(
-                        "piko_newx_gallery_cache_cleared", finalDeleted).toString());
-                loadStats();
+                String message = StringRef.str(
+                        "piko_newx_gallery_cache_cleared", finalDeleted).toString();
+                render(finalDisk, finalSession, message);
             });
         }).start();
     }
 
     private void setStatus(String text) {
-        if (status == null) return;
+        if (status == null || destroyed) return;
         Activity activity = getActivity();
         if (activity == null) {
-            status.setText(text);
             return;
         }
         if (Thread.currentThread() == activity.getMainLooper().getThread()) {
@@ -312,7 +326,7 @@ public final class GalleryCacheStatsFragment extends CustomScreenFragment {
             return;
         }
         activity.runOnUiThread(() -> {
-            if (!destroyed) status.setText(text);
+            if (!destroyed && status != null) status.setText(text);
         });
     }
 

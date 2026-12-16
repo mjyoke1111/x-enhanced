@@ -55,7 +55,7 @@ val newXShowPollResultsPatch =
             id = "newx.content.show_poll_results",
             category = Categories.CONTENT,
             strings = settingStrings("piko_newx_show_poll_results"),
-            order = 350,
+            order = 370,
             defaultValue = false,
         )
 

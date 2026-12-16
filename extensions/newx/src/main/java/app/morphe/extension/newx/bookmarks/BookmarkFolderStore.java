@@ -13,9 +13,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -24,7 +26,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import app.morphe.extension.newx.settings.NewXLogger;
 
@@ -36,6 +43,12 @@ public final class BookmarkFolderStore {
     private static final String FILE_NAME = "piko_newx_bookmark_folders.json";
     private static final int VERSION = 1;
     private static final BookmarkFolderStore SHARED = new BookmarkFolderStore(null);
+    private static final ExecutorService PERSIST_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "piko-bookmark-persist");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final ConcurrentHashMap<String, Future<?>> PENDING_WRITES = new ConcurrentHashMap<>();
 
     public static final class BookmarkFolder {
         private final String id;
@@ -290,6 +303,7 @@ public final class BookmarkFolderStore {
     private final File explicitStoreFile;
     private final Object lock = new Object();
     private boolean loaded = false;
+    private boolean persistBlocked = false;
     private final List<BookmarkFolder> folders = new ArrayList<>();
     private final LinkedHashMap<String, SavedPost> posts = new LinkedHashMap<>();
 
@@ -345,12 +359,26 @@ public final class BookmarkFolderStore {
         }
     }
 
+    public boolean hasFolderNamed(
+            @Nullable Context context,
+            @Nullable String rawName,
+            @Nullable String excludeFolderId
+    ) {
+        String name = trimToNull(rawName);
+        if (name == null) return false;
+        synchronized (lock) {
+            ensureLoaded(context);
+            return hasFolderNameConflictLocked(name, excludeFolderId);
+        }
+    }
+
     @Nullable
     public BookmarkFolder createFolder(@Nullable Context context, @Nullable String rawName) {
         String name = trimToNull(rawName);
         if (name == null) return null;
         synchronized (lock) {
             ensureLoaded(context);
+            if (hasFolderNameConflictLocked(name, null)) return null;
             BookmarkFolder folder = new BookmarkFolder(
                     UUID.randomUUID().toString(),
                     name,
@@ -370,6 +398,7 @@ public final class BookmarkFolderStore {
             ensureLoaded(context);
             int index = indexOfFolder(folderId);
             if (index < 0) return false;
+            if (hasFolderNameConflictLocked(name, folderId)) return false;
             folders.set(index, folders.get(index).withName(name));
             persist(context);
             return true;
@@ -599,6 +628,78 @@ public final class BookmarkFolderStore {
         }
     }
 
+    /** Exports all bookmark folders and saved posts as a readable Markdown archive. */
+    public String exportMarkdown(@Nullable Context context) {
+        synchronized (lock) {
+            ensureLoaded(context);
+            StringBuilder md = new StringBuilder();
+            md.append("# Bookmarks Archive\n\n");
+            Set<String> referenced = new HashSet<>();
+            for (BookmarkFolder folder : folders) {
+                referenced.addAll(folder.postIds);
+            }
+            md.append("Folders: ").append(folders.size())
+                    .append(" · Unique posts: ").append(referenced.size())
+                    .append("\n\n");
+
+            SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm 'UTC'", Locale.US);
+            dateFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
+
+            for (BookmarkFolder folder : folders) {
+                md.append("## ").append(folder.name)
+                        .append(" (").append(folder.postIds.size()).append(")\n\n");
+                if (folder.postIds.isEmpty()) {
+                    md.append("_No saved posts in this folder._\n\n");
+                    continue;
+                }
+                for (String postId : folder.postIds) {
+                    SavedPost post = posts.get(postId);
+                    if (post == null) post = placeholderPost(postId);
+                    md.append("### ");
+                    String authorName = trimToNull(post.authorName);
+                    String authorHandle = trimToNull(post.authorUsername);
+                    if (authorHandle != null && authorHandle.startsWith("@")) {
+                        authorHandle = authorHandle.substring(1);
+                    }
+                    if (authorName != null && authorHandle != null) {
+                        md.append(authorName).append(" (@").append(authorHandle).append(")");
+                    } else if (authorName != null) {
+                        md.append(authorName);
+                    } else if (authorHandle != null) {
+                        md.append("@").append(authorHandle);
+                    } else {
+                        md.append("Post ").append(post.id);
+                    }
+                    Long ts = post.postedAtMillis != null && post.postedAtMillis > 0L
+                            ? post.postedAtMillis
+                            : (post.savedAtMillis > 0L ? post.savedAtMillis : null);
+                    if (ts != null) {
+                        md.append(" — ").append(dateFormat.format(new Date(ts)));
+                    }
+                    md.append("\n\n");
+                    String text = trimToNull(post.text);
+                    if (text != null) {
+                        for (String line : text.split("\r?\n", -1)) {
+                            md.append("> ").append(line).append("\n");
+                        }
+                        md.append("\n");
+                    }
+                    if (!post.media.isEmpty()) {
+                        for (int m = 0; m < post.media.size(); m++) {
+                            MediaItem item = post.media.get(m);
+                            String label = item.isVideo() ? "Video" : (item.isGif() ? "GIF" : "Photo");
+                            md.append("- [").append(label).append(" ").append(m + 1)
+                                    .append("](").append(item.url).append(")\n");
+                        }
+                        md.append("\n");
+                    }
+                    md.append("[View on X](https://x.com/i/status/").append(post.id).append(")\n\n---\n\n");
+                }
+            }
+            return md.toString();
+        }
+    }
+
     @Nullable
     public ImportSummary importJson(@Nullable Context context, @Nullable String raw) {
         if (raw == null || raw.trim().isEmpty()) return null;
@@ -614,7 +715,7 @@ public final class BookmarkFolderStore {
             if (incomingFolders == null) return null;
             JSONObject incomingPosts = root.optJSONObject("posts");
 
-            int postsAdded = 0;
+            Set<String> postIdsBeforeImport = new HashSet<>(posts.keySet());
             if (incomingPosts != null) {
                 Iterator<String> keys = incomingPosts.keys();
                 while (keys.hasNext()) {
@@ -623,7 +724,6 @@ public final class BookmarkFolderStore {
                     if (obj == null) continue;
                     SavedPost parsed = parsePost(id, obj);
                     if (parsed == null) continue;
-                    if (!posts.containsKey(id)) postsAdded++;
                     posts.put(id, mergeSnapshot(posts.get(id), parsed));
                 }
             }
@@ -659,9 +759,23 @@ public final class BookmarkFolderStore {
             }
 
             pruneOrphanedPosts();
+            int postsAdded = 0;
+            for (String id : posts.keySet()) {
+                if (!postIdsBeforeImport.contains(id)) {
+                    postsAdded++;
+                }
+            }
             persist(context);
             return new ImportSummary(foldersAdded, postsAdded);
         }
+    }
+
+    private boolean hasFolderNameConflictLocked(String name, @Nullable String excludeFolderId) {
+        for (BookmarkFolder folder : folders) {
+            if (excludeFolderId != null && folder.id.equals(excludeFolderId)) continue;
+            if (folder.name.equalsIgnoreCase(name)) return true;
+        }
+        return false;
     }
 
     private int indexOfFolder(String folderId) {
@@ -733,13 +847,19 @@ public final class BookmarkFolderStore {
 
     private void ensureLoaded(@Nullable Context context) {
         if (loaded) return;
-        loaded = true;
         File file = storeFile(context);
-        if (file == null || !file.exists()) return;
+        // Never mark loaded when no backing file could be resolved; otherwise a later write
+        // with a valid context would silently overwrite the real store with empty state.
+        if (file == null) return;
+        awaitPendingWrite(file);
+        if (!file.exists()) {
+            loaded = true;
+            return;
+        }
         try {
             JSONObject root = new JSONObject(readUtf8(file));
-            folders.clear();
-            posts.clear();
+            List<BookmarkFolder> parsedFolders = new ArrayList<>();
+            LinkedHashMap<String, SavedPost> parsedPosts = new LinkedHashMap<>();
 
             JSONObject postsObj = root.optJSONObject("posts");
             if (postsObj != null) {
@@ -749,7 +869,7 @@ public final class BookmarkFolderStore {
                     JSONObject obj = postsObj.optJSONObject(id);
                     if (obj == null) continue;
                     SavedPost parsed = parsePost(id, obj);
-                    if (parsed != null) posts.put(id, parsed);
+                    if (parsed != null) parsedPosts.put(id, parsed);
                 }
             }
 
@@ -763,17 +883,81 @@ public final class BookmarkFolderStore {
                     if (id == null || name == null) continue;
                     long createdAt = obj.optLong("createdAtMillis", 0L);
                     List<String> postIds = readDistinctStrings(obj.optJSONArray("postIds"));
-                    folders.add(new BookmarkFolder(id, name, createdAt, postIds));
+                    parsedFolders.add(new BookmarkFolder(id, name, createdAt, postIds));
                 }
             }
+
+            folders.clear();
+            folders.addAll(parsedFolders);
+            posts.clear();
+            posts.putAll(parsedPosts);
+            loaded = true;
+            persistBlocked = false;
         } catch (Exception exception) {
             NewXLogger.printException(() -> "Failed to read bookmark folders store", exception);
+            // Preserve the corrupt file under a timestamped backup rather than silently wiping it.
+            if (backupCorruptFile(file)) {
+                folders.clear();
+                posts.clear();
+                loaded = true;
+                persistBlocked = false;
+            } else {
+                // Backup failed: keep loaded=false and refuse to overwrite the original file.
+                persistBlocked = true;
+            }
+        }
+    }
+
+    private static boolean backupCorruptFile(File file) {
+        try {
+            File parent = file.getParentFile();
+            File backup = new File(parent, file.getName() + ".corrupt." + System.currentTimeMillis() + ".bak");
+            if (file.renameTo(backup)) {
+                return true;
+            }
+            String raw = readUtf8(file);
+            writeUtf8(backup, raw);
+            return backup.exists() && backup.length() == file.length();
+        } catch (Exception backupException) {
+            NewXLogger.printException(() -> "Failed to back up corrupt bookmark folders store", backupException);
+            return false;
+        }
+    }
+
+    private static void awaitPendingWrite(File file) {
+        Future<?> pending = PENDING_WRITES.get(file.getAbsolutePath());
+        if (pending == null) return;
+        try {
+            pending.get();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Flushes any queued background disk write for this store (useful in tests). */
+    void flushPendingWrites(@Nullable Context context) {
+        File file = storeFile(context);
+        if (file != null) {
+            awaitPendingWrite(file);
         }
     }
 
     private void persist(@Nullable Context context) {
+        if (persistBlocked) return;
         File file = storeFile(context);
         if (file == null) return;
+        String serialized;
+        try {
+            serialized = toJson().toString();
+        } catch (Exception exception) {
+            NewXLogger.printException(() -> "Failed to serialize bookmark folders store", exception);
+            return;
+        }
+        String key = file.getAbsolutePath();
+        Future<?> future = PERSIST_EXECUTOR.submit(() -> writeStoreFile(file, serialized));
+        PENDING_WRITES.put(key, future);
+    }
+
+    private static void writeStoreFile(File file, String serialized) {
         try {
             File parent = file.getParentFile();
             if (parent != null && !parent.exists()) {
@@ -781,7 +965,6 @@ public final class BookmarkFolderStore {
                 parent.mkdirs();
             }
             File tmp = new File(parent, file.getName() + ".tmp");
-            String serialized = toJson().toString();
             writeUtf8(tmp, serialized);
             if (!tmp.renameTo(file)) {
                 writeUtf8(file, serialized);

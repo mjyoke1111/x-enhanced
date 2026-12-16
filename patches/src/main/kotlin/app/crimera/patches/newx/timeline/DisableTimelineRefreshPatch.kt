@@ -70,13 +70,15 @@ private const val GET_INTENT_DESCRIPTOR = "Landroid/app/Activity;->getIntent()$I
 private const val MARK_POST_DEEP_LINK_DESCRIPTOR =
     "$TIMELINE_REFRESH_GATE_DESCRIPTOR->markPostDeepLink($INTENT_DESCRIPTOR)V"
 private const val CONSUME_POST_DEEP_LINK_DESCRIPTOR =
-    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->consumePostDeepLink()Z"
+    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->consumePostDeepLink($ENUM_DESCRIPTOR)Z"
 private const val CONSUME_FOR_YOU_FILTER_REFRESH_DESCRIPTOR =
-    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->consumeForYouFilterRefresh()Z"
-private const val IS_POST_DEEP_LINK_PENDING_DESCRIPTOR =
-    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->isPostDeepLinkPending()Z"
+    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->consumeForYouFilterRefresh($ENUM_DESCRIPTOR)Z"
 private const val IS_FOR_YOU_FILTER_REFRESH_PENDING_DESCRIPTOR =
     "$TIMELINE_REFRESH_GATE_DESCRIPTOR->isForYouFilterRefreshPending()Z"
+private const val TIMELINE_SUPPRESSION_MODE_DESCRIPTOR =
+    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->timelineSuppressionMode($ENUM_DESCRIPTOR)I"
+private const val IS_BELL_NOTIFICATIONS_IDENTITY_DESCRIPTOR =
+    "$TIMELINE_REFRESH_GATE_DESCRIPTOR->isBellNotificationsIdentity($STRING_DESCRIPTOR)Z"
 private const val IS_TIMELINE_DATA_EMPTY_DESCRIPTOR =
     "$TIMELINE_REFRESH_GATE_DESCRIPTOR->isTimelineDataEmpty($LIST_DESCRIPTOR)Z"
 private const val SHOULD_IGNORE_CLEAR_CACHE_DESCRIPTOR =
@@ -86,6 +88,8 @@ private const val RESTORE_TIMELINE_POSITION_DESCRIPTOR =
     "$TIMELINE_POSITION_STORE_DESCRIPTOR->restore($ENUM_DESCRIPTOR$STRING_DESCRIPTOR)[I"
 private const val URT_SUPPRESS_LABEL = "piko_newx_refresh_urt_suppress"
 private const val URT_CHECK_POSITION_LABEL = "piko_newx_refresh_urt_check_position"
+private const val EVENT_CHECK_BELL_LABEL = "piko_newx_refresh_event_check_bell"
+private const val EVENT_SUPPRESS_LABEL = "piko_newx_refresh_event_suppress"
 
 private object NewXMainActivityOnCreateFingerprint : Fingerprint(
     definingClass = "Lcom/x/android/main/MainActivity;",
@@ -512,6 +516,28 @@ val disableTimelineRefreshPatch =
             val eventTimelineDataGetter = eventTimelineDataGetterMatches.single()
             val eventTimelineDataGetterReference =
                 "${requestCallReference.definingClass}->${eventTimelineDataGetter.name}()$timelineDataFlowDescriptor"
+            val eventTimelineGetter =
+                requireExactlyOne(
+                    "NewX URT event timeline getter on ${requestCallReference.definingClass}",
+                    eventRepositoryClass.methods.filter { method ->
+                        method.name == timelineGetter.name &&
+                            method.parameterTypes.isEmpty() &&
+                            method.returnType == timelineEnumDescriptor
+                    },
+                )
+            val eventTimelineGetterReference =
+                "${requestCallReference.definingClass}->${eventTimelineGetter.name}()$timelineEnumDescriptor"
+            val eventTimelineIdentityGetter =
+                requireExactlyOne(
+                    "NewX URT event timeline identity getter on ${requestCallReference.definingClass}",
+                    eventRepositoryClass.methods.filter { method ->
+                        method.name == timelineIdentityGetter.name &&
+                            method.parameterTypes.isEmpty() &&
+                            method.returnType == timelineIdentityDescriptor
+                    },
+                )
+            val eventTimelineIdentityGetterReference =
+                "${requestCallReference.definingClass}->${eventTimelineIdentityGetter.name}()$timelineIdentityDescriptor"
             val repositoryAutoRefreshFieldReference =
                 "$requestTypeDescriptor->AUTO_REFRESH:$requestTypeDescriptor"
             val repositoryViewportAwareAutoRefreshFieldReference =
@@ -574,10 +600,10 @@ val disableTimelineRefreshPatch =
                         goto(Target.Original)
                     }
                     label(URT_SUPPRESS_LABEL)
-                    invokeStatic(methodReference(CONSUME_POST_DEEP_LINK_DESCRIPTOR))
+                    invokeStatic(methodReference(CONSUME_POST_DEEP_LINK_DESCRIPTOR), timelineRegister)
                     moveResult(settingRegister, "Z")
                     ifNez(settingRegister, Target.Original)
-                    invokeStatic(methodReference(CONSUME_FOR_YOU_FILTER_REFRESH_DESCRIPTOR))
+                    invokeStatic(methodReference(CONSUME_FOR_YOU_FILTER_REFRESH_DESCRIPTOR), timelineRegister)
                     moveResult(settingRegister, "Z")
                     ifNez(settingRegister, Target.Original)
                     invokeVirtual(methodReference(repositoryTimelineDataGetterReference), method.p0Register)
@@ -635,17 +661,33 @@ val disableTimelineRefreshPatch =
             }
             // The setting read sits directly in front of the request call, and the guard has to run
             // for every path into it, so a branch onto the call runs the guard instead of bypassing it.
+            // Check the same timeline allowlist as the repository hook so AUTO_REFRESH keeps working
+            // on Notifications, Profiles, Search, Bookmarks, Explore, and Post Detail.
             autoRefreshEventMethod.insertHook(
                 index = shiftedAutoRefreshFieldIndex + 1,
                 relocateBranchTargets = true,
             ) {
                 ifEqz(settingRead.register, Target.Original)
-                invokeStatic(methodReference(IS_POST_DEEP_LINK_PENDING_DESCRIPTOR))
-                moveResult(settingRead.register, "Z")
-                ifNez(settingRead.register, Target.Original)
+                invokeInterface(methodReference(eventTimelineGetterReference), repositoryReceiverRegister)
+                moveResult(settingRead.register, timelineEnumDescriptor)
+                invokeStatic(methodReference(TIMELINE_SUPPRESSION_MODE_DESCRIPTOR), settingRead.register)
+                moveResult(settingRead.register, "I")
+                ifEqz(settingRead.register, Target.Original)
+                ifLtz(settingRead.register, Target.Local(EVENT_CHECK_BELL_LABEL))
+                intAddLiteral8(settingRead.register, settingRead.register, -1)
+                ifEqz(settingRead.register, Target.Local(EVENT_SUPPRESS_LABEL))
                 invokeStatic(methodReference(IS_FOR_YOU_FILTER_REFRESH_PENDING_DESCRIPTOR))
                 moveResult(settingRead.register, "Z")
                 ifNez(settingRead.register, Target.Original)
+                goto(Target.Local(EVENT_SUPPRESS_LABEL))
+                label(EVENT_CHECK_BELL_LABEL)
+                invokeInterface(methodReference(eventTimelineIdentityGetterReference), repositoryReceiverRegister)
+                moveResult(settingRead.register, timelineIdentityDescriptor)
+                iget(settingRead.register, settingRead.register, timelineIdentityField)
+                invokeStatic(methodReference(IS_BELL_NOTIFICATIONS_IDENTITY_DESCRIPTOR), settingRead.register)
+                moveResult(settingRead.register, "Z")
+                ifEqz(settingRead.register, Target.Original)
+                label(EVENT_SUPPRESS_LABEL)
                 invokeInterface(methodReference(eventTimelineDataGetterReference), repositoryReceiverRegister)
                 moveResult(settingRead.register, timelineDataFlowDescriptor)
                 invokeInterface(methodReference(timelineDataFlowListGetterReference), settingRead.register)

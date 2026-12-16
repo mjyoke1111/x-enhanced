@@ -28,8 +28,6 @@ import app.morphe.extension.newx.misc.UpdateFont;
  * Automatically flips above or below the anchor view to stay within visible screen bounds.
  */
 public final class PopupMenuView {
-    private static final int DESTRUCTIVE_COLOR = Color.rgb(244, 33, 46);
-
     private final Context context;
     private final Theme.SettingsSnapshot themeSettings;
     private final LinearLayout itemsContainer;
@@ -79,7 +77,7 @@ public final class PopupMenuView {
             @Nullable IconView.IconType icon,
             Runnable onClick
     ) {
-        return addItem(title, null, icon, DESTRUCTIVE_COLOR, onClick);
+        return addItem(title, null, icon, Theme.error(context), onClick);
     }
 
     public PopupMenuView addItem(

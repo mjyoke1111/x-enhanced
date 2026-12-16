@@ -31,6 +31,7 @@ import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
@@ -78,8 +79,40 @@ private object ComposeSpanTypefaceFingerprint : Fingerprint(
 
 private const val CHAR_SEQUENCE_DESCRIPTOR = "Ljava/lang/CharSequence;"
 
+private const val APPLY_TYPEFACE_DESCRIPTOR =
+    "$FONT_UPDATE_DESCRIPTOR->applyTypeface(Landroid/graphics/Paint;Landroid/graphics/Typeface;)Landroid/graphics/Typeface;"
+
 private const val PROCESS_COMPOSE_EMOJI_DESCRIPTOR =
     "$FONT_UPDATE_DESCRIPTOR->processComposeEmoji($CHAR_SEQUENCE_DESCRIPTOR)$CHAR_SEQUENCE_DESCRIPTOR"
+
+private fun MutableMethod.replaceSetTypefaceCall(index: Int, label: String) {
+    val instruction = instructions.getOrNull(index)
+        ?: throw PatchException("$label instruction missing at $index in $this")
+    when (instruction.opcode) {
+        Opcode.INVOKE_VIRTUAL -> {
+            val invoke = instruction as Instruction35c
+            replaceInstruction(
+                index,
+                "invoke-static {v${invoke.registerC}, v${invoke.registerD}}, $APPLY_TYPEFACE_DESCRIPTOR",
+            )
+        }
+        Opcode.INVOKE_VIRTUAL_RANGE -> {
+            val range = instruction as RegisterRangeInstruction
+            if (range.registerCount != 2) {
+                throw PatchException(
+                    "$label invoke-virtual/range expected 2 registers, found ${range.registerCount} in $this",
+                )
+            }
+            val start = range.startRegister
+            val end = start + 1
+            replaceInstruction(
+                index,
+                "invoke-static/range {v$start .. v$end}, $APPLY_TYPEFACE_DESCRIPTOR",
+            )
+        }
+        else -> throw PatchException("$label is not invoke-virtual(/range): ${instruction.opcode}")
+    }
+}
 
 private fun isComposeEmojiProcessingCall(instruction: Instruction): Boolean {
     if (instruction.opcode != Opcode.INVOKE_VIRTUAL) return false
@@ -201,20 +234,8 @@ val customFontPatch =
                         "constructor: ${paragraphMethod}",
                 )
             }
-            val applyTypefaceReference =
-                methodReference("$FONT_UPDATE_DESCRIPTOR->applyTypeface(Landroid/graphics/Paint;Landroid/graphics/Typeface;)V")
             val setTypefaceIndex = paragraphMatch.instructionMatches.last().index
-            val setTypeface = paragraphMethod.instructions.getOrNull(setTypefaceIndex)
-            if (setTypeface?.opcode != Opcode.INVOKE_VIRTUAL) {
-                throw PatchException("NewX compose paragraph typeface anchor is not invoke-virtual")
-            }
-            val register = setTypeface as Instruction35c
-            paragraphMethod.replaceInstruction(
-                setTypefaceIndex,
-                """
-                invoke-static {v${register.registerC}, v${register.registerD}}, $FONT_UPDATE_DESCRIPTOR->applyTypeface(Landroid/graphics/Paint;Landroid/graphics/Typeface;)V
-                """.trimIndent(),
-            )
+            paragraphMethod.replaceSetTypefaceCall(setTypefaceIndex, "NewX compose paragraph typeface anchor")
 
             val spanMatches = ComposeSpanTypefaceFingerprint.scopedMatchAllOrNull().orEmpty()
             val spanMethodNames = spanMatches.map { it.method.name }.toSet()
@@ -227,17 +248,7 @@ val customFontPatch =
             spanMatches.forEach { match ->
                 val spanMethod = match.method
                 val spanTypefaceIndex = match.instructionMatches.single().index
-                val spanTypeface = spanMethod.instructions.getOrNull(spanTypefaceIndex)
-                if (spanTypeface?.opcode != Opcode.INVOKE_VIRTUAL) {
-                    throw PatchException("Compose typeface span anchor is not invoke-virtual")
-                }
-                val spanRegister = spanTypeface as Instruction35c
-                spanMethod.replaceInstruction(
-                    spanTypefaceIndex,
-                    """
-                    invoke-static {v${spanRegister.registerC}, v${spanRegister.registerD}}, $FONT_UPDATE_DESCRIPTOR->applyTypeface(Landroid/graphics/Paint;Landroid/graphics/Typeface;)V
-                    """.trimIndent(),
-                )
+                spanMethod.replaceSetTypefaceCall(spanTypefaceIndex, "Compose typeface span anchor")
             }
 
             val emojiCalls =

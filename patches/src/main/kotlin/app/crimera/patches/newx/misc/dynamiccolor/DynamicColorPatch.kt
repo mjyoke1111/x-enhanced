@@ -117,6 +117,8 @@ private const val RICH_TEXT_PACKAGE = "Lcom/x/ui/common/text/"
 private const val TEXT_STYLE_PACKAGE = "Landroidx/compose/ui/text/"
 private const val PALETTE_IS_ENABLED_METHOD =
     "$DYNAMIC_COLOR_PALETTE_DESCRIPTOR->isEnabled()Z"
+private const val PALETTE_IS_ACCENT_OVERRIDE_ENABLED_METHOD =
+    "$DYNAMIC_COLOR_PALETTE_DESCRIPTOR->isAccentOverrideEnabled()Z"
 private const val PALETTE_USE_MATERIAL_BACKGROUND_METHOD =
     "$DYNAMIC_COLOR_PALETTE_DESCRIPTOR->useMaterialBackground()Z"
 private const val PALETTE_USE_DIM_THEME_METHOD =
@@ -146,7 +148,7 @@ private val CONTRAST_BACKGROUND_COLORS = mapOf(
 private val DIM_BACKGROUND_COLORS = mapOf(
     7 to 0xFF15202B00000000UL.toLong(),
     8 to 0xBF15202B00000000UL.toLong(),
-    9 to 0xFF10192200000000UL.toLong(),
+    9 to 0xFF18243000000000UL.toLong(),
     13 to 0xCC15202B00000000UL.toLong(),
     15 to 0xFF15202B00000000UL.toLong(),
 )
@@ -155,6 +157,14 @@ private const val THEME_DEFAULT = "default"
 private const val THEME_MATERIAL = "material"
 private const val THEME_CONTRAST = "contrast"
 private const val THEME_DIM = "dim"
+private const val THEME_AMOLED_BLACK = "amoled_black"
+private const val ACCENT_DEFAULT = "default"
+private const val ACCENT_TWITTER_BLUE = "twitter_blue"
+private const val ACCENT_EMERALD = "emerald"
+private const val ACCENT_AMBER = "amber"
+private const val ACCENT_CRIMSON = "crimson"
+private const val ACCENT_VIOLET = "violet"
+private const val ACCENT_ORANGE = "orange"
 
 private enum class PaletteKind(
     val helperMethod: String,
@@ -236,7 +246,25 @@ val dynamicColorPatch =
                                     choice(THEME_DEFAULT, "piko_newx_theme_default"),
                                     choice(THEME_MATERIAL, "piko_newx_theme_material"),
                                     choice(THEME_CONTRAST, "piko_newx_theme_contrast"),
+                                    choice(THEME_AMOLED_BLACK, "piko_newx_theme_amoled_black"),
                                     choice(THEME_DIM, "piko_newx_theme_dim"),
+                                ),
+                        )
+                        singleChoice(
+                            id = "newx.appearance.custom_accent_color",
+                            strings = settingStrings("piko_newx_accent_color"),
+                            order = 115,
+                            defaultValue = ACCENT_DEFAULT,
+                            rebootApp = true,
+                            options =
+                                listOf(
+                                    choice(ACCENT_DEFAULT, "piko_newx_accent_color_default"),
+                                    choice(ACCENT_TWITTER_BLUE, "piko_newx_accent_color_twitter_blue"),
+                                    choice(ACCENT_EMERALD, "piko_newx_accent_color_emerald"),
+                                    choice(ACCENT_AMBER, "piko_newx_accent_color_amber"),
+                                    choice(ACCENT_CRIMSON, "piko_newx_accent_color_crimson"),
+                                    choice(ACCENT_VIOLET, "piko_newx_accent_color_violet"),
+                                    choice(ACCENT_ORANGE, "piko_newx_accent_color_orange"),
                                 ),
                         )
                         toggle(
@@ -1151,7 +1179,7 @@ private fun patchLiteralAccentGetters(standardDescriptor: String, darkDescriptor
     for ((method, colorRegister, tone) in standard.values + dark.values) {
         val enabledRegister = method.p0Register
         method.insertHook(index = 1, relocateBranchTargets = true) {
-            invokeStatic(methodReference(PALETTE_IS_ENABLED_METHOD))
+            invokeStatic(methodReference(PALETTE_IS_ACCENT_OVERRIDE_ENABLED_METHOD))
             moveResult(enabledRegister, "Z")
             invokeStatic(
                 methodReference("$DYNAMIC_COLOR_PALETTE_DESCRIPTOR->accentTone$tone(JZ)J"),
@@ -3028,7 +3056,7 @@ private fun MutableMethod.injectDynamicAccentTones(
         // keeps reading the snapshot register without the settings refresh, as before.
         relocateBranchTargets = false,
     ) {
-        invokeStatic(methodReference(PALETTE_IS_ENABLED_METHOD))
+        invokeStatic(methodReference(PALETTE_IS_ACCENT_OVERRIDE_ENABLED_METHOD))
         moveResult(enabledRegister, "Z")
     }
 

@@ -77,10 +77,34 @@ public final class NewXPostOptionsTest {
         assertEquals(Collections.singletonList(Action.None), ((Group) result.get(1)).actions);
     }
 
+    @Test
+    public void groupsTranslateAndQuickCopyCustomActionsTogether() {
+        List<Group> groups = Collections.singletonList(new Group(Collections.singletonList(Action.Native)));
+
+        List<?> step1 = NewXPostOptions.addOption(groups, NewXPostOptionActions.TRANSLATE_ACTION, true);
+        List<?> step2 = NewXPostOptions.addOption(step1, NewXPostOptionActions.COPY_POST_TEXT_ACTION, true);
+        List<?> step3 = NewXPostOptions.addOption(step2, NewXPostOptionActions.COPY_POST_MARKDOWN_ACTION, true);
+        List<?> step4 = NewXPostOptions.addOption(step3, NewXPostOptionActions.BROWSE_OBJECT_ACTION, true);
+
+        assertEquals(2, step4.size());
+        assertEquals(
+                Arrays.asList(
+                        Action.ProtectedRetweetEdu,
+                        Action.ConversationControlEdu,
+                        Action.DraftTweetId,
+                        Action.None
+                ),
+                ((Group) step4.get(1)).actions
+        );
+    }
+
     private enum Action {
         Native,
         None,
         ServerFeedbackAction,
+        ProtectedRetweetEdu,
+        ConversationControlEdu,
+        DraftTweetId,
     }
 
     private static final class Group {

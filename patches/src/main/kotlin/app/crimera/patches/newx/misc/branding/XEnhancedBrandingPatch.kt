@@ -8,6 +8,8 @@ package app.crimera.patches.newx.misc.branding
 
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.unsupportedOnMount
+import app.morphe.patcher.patch.deleteResource
+import app.morphe.patcher.patch.listApkEntries
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceFile
 import app.morphe.patcher.patch.resourceXml
@@ -15,6 +17,7 @@ import app.morphe.patcher.patch.resourceXmlOrNull
 import app.morphe.patches.all.misc.resources.addResourcesPatch
 import app.morphe.util.ResourceGroup
 import app.morphe.util.copyResources
+import java.io.File
 
 /** Launcher densities X ships mipmaps for. */
 private val DENSITIES = arrayOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
@@ -80,22 +83,31 @@ val xEnhancedBrandingPatch =
                 }
             }
 
-            // 4. Replace the legacy raster icons that API < 26 launchers read.
+            // 4. Replace the legacy raster icons that API < 26 launchers read, safely handling
+            // both .webp and .png target layouts without leaving duplicate entries.
+            val mipmapEntries = listApkEntries("res/mipmap-").toSet()
             DENSITIES.forEach { density ->
                 val square = resourceFile("res/mipmap-$density/ic_launcher_xenhanced.webp")
                 val round = resourceFile("res/mipmap-$density/ic_launcher_xenhanced_round.webp")
-                if (square.exists()) {
-                    square.copyTo(
-                        resourceFile("res/mipmap-$density/ic_launcher.webp", copy = false),
-                        overwrite = true,
-                    )
-                }
-                if (round.exists()) {
-                    round.copyTo(
-                        resourceFile("res/mipmap-$density/ic_launcher_round.webp", copy = false),
-                        overwrite = true,
-                    )
-                }
+                replaceXEnhancedRasterIcon(square, density, "ic_launcher", mipmapEntries)
+                replaceXEnhancedRasterIcon(round, density, "ic_launcher_round", mipmapEntries)
             }
         }
     }
+
+private fun replaceXEnhancedRasterIcon(
+    source: File,
+    density: String,
+    baseName: String,
+    apkEntries: Set<String>,
+) {
+    if (!source.exists()) return
+    val pngPath = "res/mipmap-$density/$baseName.png"
+    val webpPath = "res/mipmap-$density/$baseName.webp"
+    val pngFile = resourceFile(pngPath, copy = false)
+    if (pngPath in apkEntries || pngFile.exists()) {
+        deleteResource(pngPath)
+        pngFile.delete()
+    }
+    source.copyTo(resourceFile(webpPath, copy = false), overwrite = true)
+}

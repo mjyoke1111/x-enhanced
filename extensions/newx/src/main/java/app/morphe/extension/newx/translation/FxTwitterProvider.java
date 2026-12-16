@@ -44,16 +44,14 @@ public final class FxTwitterProvider implements TranslationProvider {
         return parseResponse(response);
     }
 
-    private static TranslationResult parseResponse(String response) throws IOException {
+    static TranslationResult parseResponse(String response) throws IOException {
         try {
             JSONObject tweet = new JSONObject(response).optJSONObject("tweet");
             JSONObject translation = tweet == null ? null : tweet.optJSONObject("translation");
-            String text = translation == null ? "" : translation.optString("text", "");
+            String text = TranslationHttp.optNonNullString(translation, "text", "");
             if (text.isEmpty()) throw new IOException("FxTwitter returned no translation");
-            return new TranslationResult(
-                    text,
-                    TranslatorConfig.normalizeLanguage(translation.optString("source_lang", null))
-            );
+            String source = TranslationHttp.optNonNullString(translation, "source_lang");
+            return new TranslationResult(text, TranslatorConfig.normalizeLanguage(source));
         } catch (JSONException exception) {
             throw new IOException("Malformed FxTwitter response", exception);
         }

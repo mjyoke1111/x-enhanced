@@ -9,6 +9,7 @@ import app.morphe.extension.newx.settings.NewXLogger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.crimera.settings.SettingsRegistry;
 
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class TimelineScrollPositionStore {
@@ -17,6 +18,7 @@ public final class TimelineScrollPositionStore {
             "newx.timeline.restore_position";
     private static final String RESTORE_PROFILE_POSITION_SETTING =
             "newx.profile.restore_position";
+    private static final String LAST_ACCOUNT_ID_KEY = "last_account_id";
     private static final String INDEX_SUFFIX = ".index";
     private static final String OFFSET_SUFFIX = ".offset";
     private static final String ENTRY_ID_SUFFIX = ".entry_id";
@@ -28,6 +30,7 @@ public final class TimelineScrollPositionStore {
     private static final Object SAVE_LOCK = new Object();
     private static volatile SharedPreferences cachedPreferences;
     private static volatile long lastAccountId;
+    private static volatile long persistedLastAccountId;
     private static SharedPreferences lastSavedPreferences;
     private static String lastSavedKey;
     private static int lastSavedIndex = -1;
@@ -38,16 +41,51 @@ public final class TimelineScrollPositionStore {
     private static long lastAnchorSortIndex;
     private static int lastAnchorItemIndex;
     private static boolean hasLastAnchor;
-    private static String stagedEntryId;
-    private static long stagedSortIndex;
-    private static boolean hasAnchorSearch;
-    private static int anchorSearchListSize;
-    private static long anchorSearchSortIndex;
-    private static boolean anchorSearchExact;
     private static final ConcurrentHashMap<String, PendingAnchor> pendingAnchors =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, AnchorSearchSession> anchorSearches =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, StagedAnchor> stagedAnchors =
+            new ConcurrentHashMap<>();
+    private static final ThreadLocal<StagedAnchor> threadStagedAnchor = new ThreadLocal<>();
+    private static final ThreadLocal<Long> threadTakenSortIndex = new ThreadLocal<>();
+    private static final ThreadLocal<AnchorSearchSession> threadFallbackSearch = new ThreadLocal<>();
+    private static volatile String lastStagedKey;
 
     private TimelineScrollPositionStore() {
+    }
+
+    /** Returns true if either timeline or profile position restore is enabled. */
+    public static boolean isAnyRestoreEnabled() {
+        return SettingsRegistry.getBooleanOrDefault(RESTORE_TIMELINE_POSITION_SETTING, true)
+                || SettingsRegistry.getBooleanOrDefault(RESTORE_PROFILE_POSITION_SETTING, false);
+    }
+
+    /** Returns the last active account id, lazily reading the persisted value on cold start. */
+    public static long getLastAccountId() {
+        long accountId = lastAccountId;
+        if (accountId > 0) return accountId;
+        SharedPreferences prefs = preferences();
+        if (prefs == null) return 0L;
+        long stored = prefs.getLong(LAST_ACCOUNT_ID_KEY, 0L);
+        if (stored > 0) {
+            lastAccountId = stored;
+            persistedLastAccountId = stored;
+        }
+        return stored;
+    }
+
+    private static void rememberAccountId(long accountId) {
+        if (accountId <= 0) return;
+        lastAccountId = accountId;
+        if (persistedLastAccountId == accountId) return;
+        SharedPreferences prefs = preferences();
+        if (prefs == null) return;
+        synchronized (SAVE_LOCK) {
+            if (persistedLastAccountId == accountId) return;
+            prefs.edit().putLong(LAST_ACCOUNT_ID_KEY, accountId).apply();
+            persistedLastAccountId = accountId;
+        }
     }
 
     /** Cheap admission check before the injected bridge builds a native resume anchor. */
@@ -73,9 +111,9 @@ public final class TimelineScrollPositionStore {
 
     @Nullable
     public static int[] restore(Enum<?> timeline, @Nullable String profileId) {
-        long accountId = lastAccountId;
+        long accountId = getLastAccountId();
         if (accountId <= 0) return null;
-        // Refresh has no account in scope, so only restore after a scoped hook established one.
+        // Cold-start refresh has no account in scope, so use the persisted last active account.
         return restoreInternal(timeline, profileId, accountId, false);
     }
 
@@ -103,7 +141,7 @@ public final class TimelineScrollPositionStore {
             }
             return null;
         }
-        lastAccountId = accountId;
+        rememberAccountId(accountId);
 
         try {
             boolean restoreTimelinePosition = SettingsRegistry.getBooleanOrDefault(
@@ -191,7 +229,7 @@ public final class TimelineScrollPositionStore {
     ) {
         String timelineName = timeline == null ? null : timeline.name();
         if (accountId <= 0) return;
-        lastAccountId = accountId;
+        rememberAccountId(accountId);
         // X's resume factory can return cursor gaps and prompts; they move or vanish on reload, so
         // relocating to them lands on an unrelated post. Clear the anchor and keep the index restore.
         if (!isPostAnchor(entryId)) entryId = null;
@@ -264,15 +302,69 @@ public final class TimelineScrollPositionStore {
         return pending == null ? 0L : pending.sortIndex;
     }
 
+    /** Per-timeline anchor search state tracking both exact/id hits and closest sortIndex fallback. */
+    public static final class AnchorSearchSession {
+        final int listSize;
+        final long targetSortIndex;
+        int closestItemIndex = -1;
+        @Nullable String closestEntryId;
+        long closestSortIndex;
+        long closestDistance = Long.MAX_VALUE;
+        long foundSortIndex;
+        boolean exact;
+        boolean recorded;
+
+        AnchorSearchSession(int listSize, long targetSortIndex) {
+            this.listSize = listSize;
+            this.targetSortIndex = targetSortIndex;
+        }
+
+        public void considerFallback(int itemIndex, @Nullable String entryId, long sortIndex) {
+            if (itemIndex < 0 || targetSortIndex <= 0L || sortIndex <= 0L || !isPostAnchor(entryId)) {
+                return;
+            }
+            long distance = sortIndex >= targetSortIndex
+                    ? sortIndex - targetSortIndex
+                    : targetSortIndex - sortIndex;
+            if (closestItemIndex < 0 || distance < closestDistance) {
+                closestDistance = distance;
+                closestItemIndex = itemIndex;
+                closestEntryId = entryId;
+                closestSortIndex = sortIndex;
+            }
+        }
+
+        public void recordResult(long foundSortIndex, boolean exact) {
+            this.foundSortIndex = foundSortIndex;
+            this.exact = exact;
+            this.recorded = true;
+        }
+    }
+
+    @Nullable
+    public static AnchorSearchSession beginAnchorSearch(
+            Enum<?> timeline,
+            @Nullable String profileId,
+            long accountId,
+            int listSize
+    ) {
+        String key = pendingAnchorKey(timeline, profileId, accountId);
+        if (key == null) return null;
+        PendingAnchor pending = pendingAnchors.get(key);
+        if (pending == null) return null;
+        AnchorSearchSession session = new AnchorSearchSession(listSize, pending.sortIndex);
+        anchorSearches.put(key, session);
+        return session;
+    }
+
     /**
      * Records the restore hook's list search right before {@link #consumeAnchor}: the loaded item
      * count, the matched row's current sort index, and whether entry id and sort index both matched.
      */
     public static void recordAnchorSearch(int listSize, long foundSortIndex, boolean exact) {
-        anchorSearchListSize = listSize;
-        anchorSearchSortIndex = foundSortIndex;
-        anchorSearchExact = exact;
-        hasAnchorSearch = true;
+        AnchorSearchSession fallback = new AnchorSearchSession(listSize, 0L);
+        fallback.recordResult(foundSortIndex, exact);
+        threadFallbackSearch.set(fallback);
     }
 
     @Nullable
@@ -285,34 +377,52 @@ public final class TimelineScrollPositionStore {
         String timelineName = timeline == null ? null : timeline.name();
         String key = pendingAnchorKey(timeline, profileId, accountId);
         if (key == null) return null;
-        boolean searched = hasAnchorSearch;
-        hasAnchorSearch = false;
+        AnchorSearchSession session = anchorSearches.remove(key);
+        AnchorSearchSession legacySearch = threadFallbackSearch.get();
+        threadFallbackSearch.remove();
+        if (session == null) {
+            session = legacySearch;
+        }
         PendingAnchor pending = pendingAnchors.remove(key);
         if (pending == null) return null;
 
         boolean loggingEnabled = NewXLogger.isLoggingEnabled();
         if (foundItemIndex < 0) {
+            if (session != null && session.closestItemIndex >= 0 && session.closestEntryId != null) {
+                stageAnchor(key, session.closestEntryId, session.closestSortIndex);
+                if (loggingEnabled) {
+                    NewXLogger.logger("NewX anchor timeline=" + timelineName + " account=" + accountId
+                            + " found=-1 savedItem=" + pending.itemIndex
+                            + " savedIndex=" + pending.savedIndex
+                            + " items=" + session.listSize
+                            + " entryId=" + pending.entryId
+                            + " reason=closest-sort-index -> idx=" + session.closestItemIndex
+                            + " entryId=" + session.closestEntryId
+                            + " sortIndex=" + session.closestSortIndex);
+                }
+                return new int[]{session.closestItemIndex, 0};
+            }
             if (loggingEnabled) {
                 NewXLogger.logger("NewX anchor timeline=" + timelineName + " account=" + accountId
                         + " found=" + foundItemIndex + " savedItem=" + pending.itemIndex
                         + " savedIndex=" + pending.savedIndex
-                        + " items=" + (searched ? anchorSearchListSize : -1)
+                        + " items=" + (session != null ? session.listSize : -1)
                         + " entryId=" + pending.entryId + " reason=post-gone -> top");
             }
             return new int[]{0, 0};
         }
 
         // An entry-id-only match carries the row's current sort index; the scroll key needs it.
-        long sortIndex = searched ? anchorSearchSortIndex : pending.sortIndex;
-        stagedEntryId = pending.entryId;
-        stagedSortIndex = sortIndex;
+        boolean hasRecorded = session != null && session.recorded;
+        long sortIndex = hasRecorded ? session.foundSortIndex : pending.sortIndex;
+        stageAnchor(key, pending.entryId, sortIndex);
         if (loggingEnabled) {
-            String match = !searched || anchorSearchExact
+            String match = !hasRecorded || session.exact
                     ? "exact"
                     : "entry-id sortIndex=" + pending.sortIndex + "->" + sortIndex;
             NewXLogger.logger("NewX anchor timeline=" + timelineName + " account=" + accountId
                     + " found=" + foundItemIndex + " savedItem=" + pending.itemIndex
-                    + " items=" + (searched ? anchorSearchListSize : -1) + " match=" + match
+                    + " items=" + (session != null ? session.listSize : -1) + " match=" + match
                     + " -> relocate-by-key entryId=" + pending.entryId);
         }
         // Returning the restored position makes X call requestScrollToItem, which forces the remeasure
@@ -320,15 +430,57 @@ public final class TimelineScrollPositionStore {
         return new int[]{pending.savedIndex, pending.savedOffset};
     }
 
+    private static void stageAnchor(String key, String entryId, long sortIndex) {
+        StagedAnchor staged = new StagedAnchor(key, entryId, sortIndex);
+        stagedAnchors.put(key, staged);
+        threadStagedAnchor.set(staged);
+        lastStagedKey = key;
+    }
+
     @Nullable
     public static String takeStagedAnchorEntryId() {
-        String entryId = stagedEntryId;
-        stagedEntryId = null;
-        return entryId;
+        StagedAnchor staged = threadStagedAnchor.get();
+        threadStagedAnchor.remove();
+        if (staged != null) {
+            stagedAnchors.remove(staged.key, staged);
+        } else {
+            String key = lastStagedKey;
+            if (key != null) {
+                staged = stagedAnchors.remove(key);
+            }
+        }
+        if (staged == null) {
+            threadTakenSortIndex.remove();
+            return null;
+        }
+        threadTakenSortIndex.set(staged.sortIndex);
+        return staged.entryId;
+    }
+
+    @Nullable
+    public static String takeStagedAnchorEntryId(
+            Enum<?> timeline,
+            @Nullable String profileId,
+            long accountId
+    ) {
+        String key = pendingAnchorKey(timeline, profileId, accountId);
+        if (key == null) return null;
+        StagedAnchor staged = stagedAnchors.remove(key);
+        StagedAnchor current = threadStagedAnchor.get();
+        if (current != null && key.equals(current.key)) {
+            threadStagedAnchor.remove();
+        }
+        if (staged == null) {
+            threadTakenSortIndex.remove();
+            return null;
+        }
+        threadTakenSortIndex.set(staged.sortIndex);
+        return staged.entryId;
     }
 
     public static long stagedAnchorSortIndex() {
-        return stagedSortIndex;
+        Long value = threadTakenSortIndex.get();
+        return value != null ? value : 0L;
     }
 
     @Nullable
@@ -349,8 +501,25 @@ public final class TimelineScrollPositionStore {
 
     /** URT post entries: plain posts and conversation modules. Promoted posts, cursors and prompts are excluded. */
     static boolean isPostAnchor(@Nullable String entryId) {
-        if (entryId == null || entryId.startsWith("promoted-")) return false;
-        return entryId.startsWith("tweet-") || entryId.contains("conversation-");
+        if (entryId == null) return false;
+        String lower = entryId.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("promoted-") || lower.startsWith("promotedtweet-")) return false;
+        return entryId.startsWith("tweet-")
+                || entryId.contains("conversation-")
+                || entryId.startsWith("conversationthread-")
+                || entryId.contains("conversationthread-");
+    }
+
+    private static final class StagedAnchor {
+        final String key;
+        final String entryId;
+        final long sortIndex;
+
+        StagedAnchor(String key, String entryId, long sortIndex) {
+            this.key = key;
+            this.entryId = entryId;
+            this.sortIndex = sortIndex;
+        }
     }
 
     @Nullable
@@ -418,7 +587,7 @@ public final class TimelineScrollPositionStore {
             }
             return;
         }
-        lastAccountId = accountId;
+        rememberAccountId(accountId);
 
         if (index < 0 || offset < 0) {
             if (NewXLogger.isLoggingEnabled()) {

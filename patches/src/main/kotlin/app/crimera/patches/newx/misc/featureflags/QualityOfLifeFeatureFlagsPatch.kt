@@ -15,7 +15,7 @@ import app.morphe.patcher.patch.patch
 val newXQualityOfLifeFeatureFlagsPatch =
     patch(
         name = "NewX: Enable quality-of-life feature flags",
-        description = "Enables profile Photos and Videos tabs and sharing post screenshots.",
+        description = "Enables surviving X 12.51 quality-of-life flags (status injection opt-out, timeline snooze mode, prevent sleep while reading) and disables persistent bottom nav.",
     ) {
         unsupportedOnMount()
         compatibleWith(COMPATIBILITY_NEW_X)
@@ -23,11 +23,9 @@ val newXQualityOfLifeFeatureFlagsPatch =
         dependsOn(featureFlagPatch)
 
         execute {
-            setNewXFeatureFlag("x_lite_profile_photos_videos_tabs_enabled", enabled = true)
-            setNewXFeatureFlag("x_lite_share_post_screenshot_enabled", enabled = true)
-            setNewXFeatureFlag("grok_android_analyze_timelines_enabled", enabled = true)
             setNewXFeatureFlag("android_x_lite_persistent_bottom_nav_enabled", enabled = false)
-            setNewXFeatureFlag("android_home_timeline_status_injections_deeplink_enabled", enabled = false)
-            setNewXFeatureFlag("android_home_timeline_status_injections_from_notifications_enabled", enabled = false)
+            setNewXFeatureFlag("android_home_timeline_status_injections_opt_out_setting_enabled", enabled = true)
+            setNewXFeatureFlag("co_timeline_snooze_mode_enabled", enabled = true)
+            setNewXFeatureFlag("android_prevent_sleep_reading_enabled", enabled = true)
         }
     }

@@ -1,6 +1,7 @@
 package app.morphe.extension.newx.misc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -101,5 +102,47 @@ public final class NewXCrashHandlerTest {
 
         assertTrue(report.contains("Unavailable"));
         assertTrue(report.contains("Thread: unknown"));
+    }
+
+    @Test
+    public void sanitizeRedactsBearerTokensApiKeysAndUrlQueryParams() {
+        String raw = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretPayload.sig\n"
+                + "api_key=sk-proj-1234567890abcdef12345678\n"
+                + "googleKey=AIzaSyA1234567890abcdefghijk12345\n"
+                + "gh=ghp_1234567890abcdefghij1234567890\n"
+                + "ct0=abcdef0123456789\n"
+                + "url=https://api.x.com/graphql/HomeTimeline?auth_token=secret123&ct0=xyz#frag";
+
+        String sanitized = NewXCrashHandler.sanitize(raw);
+
+        assertFalse(sanitized.contains("secretPayload"));
+        assertFalse(sanitized.contains("sk-proj-1234567890abcdef12345678"));
+        assertFalse(sanitized.contains("AIzaSyA1234567890abcdefghijk12345"));
+        assertFalse(sanitized.contains("ghp_1234567890abcdefghij1234567890"));
+        assertFalse(sanitized.contains("secret123"));
+        assertFalse(sanitized.contains("abcdef0123456789"));
+        assertTrue(sanitized.contains("[url redacted]"));
+    }
+
+    @Test
+    public void formatReportAndShareTextSanitizeSensitiveData() throws Exception {
+        String report = NewXCrashHandler.formatReport(
+                "Brand: Test",
+                "Package: com.test",
+                "main",
+                "Caused by: HTTP 401 Bearer superSecretToken123 at https://x.com/i/api?token=abc"
+        );
+        assertFalse(report.contains("superSecretToken123"));
+        assertFalse(report.contains("token=abc"));
+        assertTrue(report.contains("Bearer [redacted]"));
+
+        File persisted = temporaryFolder.newFile("piko-crash-sensitive.txt");
+        Files.write(
+                persisted.toPath(),
+                "Bearer leakedFromDisk999 https://x.com/i/api?secret=value".getBytes(StandardCharsets.UTF_8)
+        );
+        String shared = NewXCrashHandler.shareText(persisted);
+        assertFalse(shared.contains("leakedFromDisk999"));
+        assertFalse(shared.contains("secret=value"));
     }
 }

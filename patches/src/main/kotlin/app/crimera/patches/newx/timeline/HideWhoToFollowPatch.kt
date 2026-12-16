@@ -25,7 +25,7 @@ val newXHideWhoToFollowPatch =
                 toggle(
                     id = "newx.content.hide_who_to_follow",
                     strings = settingStrings("piko_newx_hide_who_to_follow"),
-                    order = 200,
+                    order = 220,
                     defaultValue = false,
                 )
             }

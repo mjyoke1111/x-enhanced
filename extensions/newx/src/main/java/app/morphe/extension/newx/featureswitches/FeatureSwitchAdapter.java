@@ -131,7 +131,14 @@ final class FeatureSwitchAdapter extends BaseAdapter {
                 Typeface.create(row.valueTypeface, overridden ? Typeface.BOLD : Typeface.NORMAL)
         );
         row.key.setText(highlightedKey(entry.getKey()));
-        row.value.setText(valueText(entry.getEffectiveValue()));
+        if (entry.hasMismatchedUserOverride()) {
+            row.value.setTextColor(Theme.error(context));
+            row.value.setText(valueText(entry.getEffectiveValue()) + " \u2022 "
+                    + StringRef.str("piko_newx_feature_switch_type_mismatch_badge"));
+        } else {
+            row.value.setTextColor(Theme.secondaryText(context));
+            row.value.setText(valueText(entry.getEffectiveValue()));
+        }
 
         if (entry.isNew()) {
             row.newDot.setVisibility(View.VISIBLE);
@@ -140,7 +147,7 @@ final class FeatureSwitchAdapter extends BaseAdapter {
                 dotBg.setColor(Theme.primaryAccent(context));
             }
         } else {
-            row.newDot.setVisibility(View.GONE);
+            row.newDot.setVisibility(View.INVISIBLE);
         }
 
         reusableView.setOnClickListener(ignored -> listener.edit(entry));
@@ -196,10 +203,10 @@ final class FeatureSwitchAdapter extends BaseAdapter {
         root.setGravity(Gravity.CENTER_VERTICAL);
         root.setMinimumHeight(Theme.dpToPx(context, 68f));
         root.setPadding(
-                Theme.dpToPx(context, 20f),
-                Theme.dpToPx(context, 10f),
-                Theme.dpToPx(context, 20f),
-                Theme.dpToPx(context, 10f)
+                Theme.dpToPx(context, 16f),
+                Theme.dpToPx(context, 12f),
+                Theme.dpToPx(context, 24f),
+                Theme.dpToPx(context, 12f)
         );
         SettingsUi.applyRippleBackground(root);
 
@@ -214,25 +221,30 @@ final class FeatureSwitchAdapter extends BaseAdapter {
         newDot.setBackground(dotBg);
         root.addView(newDot, dotParams);
 
+        LinearLayout textColumn = new LinearLayout(context);
+        textColumn.setOrientation(LinearLayout.VERTICAL);
+
         TextView key = SettingsUi.titleText(context);
-        key.setSingleLine(true);
+        key.setMaxLines(2);
         key.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams keyParams = new LinearLayout.LayoutParams(
+        textColumn.addView(key, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        TextView value = SettingsUi.summaryText(context);
+        value.setMaxLines(2);
+        value.setEllipsize(TextUtils.TruncateAt.END);
+        value.setPadding(0, Theme.dpToPx(context, 3f), 0, 0);
+        textColumn.addView(value, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        root.addView(textColumn, new LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f
-        );
-        keyParams.setMarginEnd(Theme.dpToPx(context, 12f));
-        root.addView(key, keyParams);
-
-        TextView value = SettingsUi.summaryText(context);
-        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        value.setSingleLine(true);
-        value.setEllipsize(TextUtils.TruncateAt.END);
-        value.setMaxWidth(Theme.dpToPx(context, 180f));
-        root.addView(value, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
         ));
         return new Row(root, newDot, key, value, key.getTypeface(), value.getTypeface());
     }
@@ -285,18 +297,19 @@ final class FeatureSwitchAdapter extends BaseAdapter {
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
             setPadding(
-                    Theme.dpToPx(context, 20f),
+                    Theme.dpToPx(context, 24f),
                     Theme.dpToPx(context, 16f),
-                    Theme.dpToPx(context, 20f),
-                    Theme.dpToPx(context, 6f)
+                    Theme.dpToPx(context, 24f),
+                    Theme.dpToPx(context, 8f)
             );
             setClickable(true);
             setFocusable(true);
+            setAccessibilityHeading(true);
             SettingsUi.applyRippleBackground(this);
 
             title = SettingsUi.summaryText(context);
             title.setTextSize(14);
-            title.setTextColor(Theme.secondaryText(context));
+            title.setTextColor(Theme.primaryAccent(context));
             title.setTypeface(Typeface.create(title.getTypeface(), Typeface.BOLD));
             title.setGravity(Gravity.CENTER_VERTICAL);
             title.setSingleLine(true);
@@ -318,6 +331,10 @@ final class FeatureSwitchAdapter extends BaseAdapter {
         void bind(CharSequence text, boolean collapsed) {
             title.setText(text);
             chevron.setCollapsed(collapsed);
+            CharSequence stateLabel = StringRef.str(collapsed
+                    ? "piko_newx_feature_switch_section_collapsed"
+                    : "piko_newx_feature_switch_section_expanded");
+            setContentDescription(text + ", " + stateLabel);
         }
     }
 

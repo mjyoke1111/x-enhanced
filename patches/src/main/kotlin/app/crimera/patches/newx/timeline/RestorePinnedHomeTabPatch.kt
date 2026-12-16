@@ -4,12 +4,16 @@ import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
+import app.crimera.patches.newx.misc.featureflags.featureFlagPatch
+import app.crimera.patches.newx.misc.featureflags.setNewXFeatureFlagWhenEnabled
 import app.crimera.patches.newx.settings.Categories
 import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.settings.settingStrings
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
+import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.scopedMatchAll
+import app.crimera.patches.common.scopedMatchAllOrNull
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.PatchException
@@ -46,6 +50,10 @@ private const val ON_TAB_SELECTED_DESCRIPTOR =
 private const val PINNED_TAB_TO_RESTORE_DESCRIPTOR =
     "$PINNED_HOME_TAB_RESTORE_DESCRIPTOR->pinnedTabToRestore($LIST_DESCRIPTOR)I"
 private const val NOT_PINNED_LABEL = "piko_newx_pinned_tab_key_not_pinned"
+private const val NOT_FOLLOWING_LABEL = "piko_newx_pinned_tab_key_not_following"
+private const val FOLLOWING_TAB_SENTINEL = "__piko_following__"
+private const val DISABLE_FOR_YOU_SNAPBACK_SETTING = "newx.timeline.disable_for_you_snapback"
+private const val FOR_YOU_SNAPBACK_FLAG = "android_home_back_open_for_you_on_app_restart_enabled"
 
 /** HomeTabbedComponent's constructor: the only home pager that saves the custom-timeline-tag state. */
 private object NewXHomeTabbedComponentFingerprint : Fingerprint(
@@ -85,6 +93,7 @@ val restorePinnedHomeTabPatch =
         unsupportedOnMount()
         compatibleWith(COMPATIBILITY_NEW_X)
         category("NewX patches")
+        dependsOn(featureFlagPatch)
 
         newXToggle(
             id = "newx.timeline.restore_pinned_tab",
@@ -94,7 +103,29 @@ val restorePinnedHomeTabPatch =
             defaultValue = true,
         )
 
+        newXToggle(
+            id = DISABLE_FOR_YOU_SNAPBACK_SETTING,
+            category = Categories.TIMELINE,
+            strings = settingStrings("piko_newx_disable_for_you_snapback"),
+            order = 155,
+            defaultValue = false,
+            rebootApp = true,
+        )
+
+        newXToggle(
+            id = "newx.timeline.default_following_tab",
+            category = Categories.TIMELINE,
+            strings = settingStrings("piko_newx_default_following_tab"),
+            order = 165,
+            defaultValue = false,
+        )
+
         execute {
+            setNewXFeatureFlagWhenEnabled(
+                flagName = FOR_YOU_SNAPBACK_FLAG,
+                settingId = DISABLE_FOR_YOU_SNAPBACK_SETTING,
+                valueWhenEnabled = false,
+            )
             val componentType =
                 requireExactlyOne(
                     "NewX home tabbed component constructor",
@@ -166,12 +197,19 @@ val restorePinnedHomeTabPatch =
                 throw PatchException("NewX pinned home tab config timeline field is not public: $pinnedTimelineField")
             }
 
+            val followingTabConfigType =
+                requireAtMostOne(
+                    "NewX Following home tab config",
+                    followingTabConfigFingerprint(tabConfigType).scopedMatchAllOrNull().orEmpty(),
+                )?.originalClassDef?.type
+
             installPinnedTabKeyBridge(
                 routeType = routeType,
                 tabConfigField = routeRead.tabConfigField,
                 pinnedTabConfigType = pinnedTabConfigType,
                 pinnedTimelineField = pinnedTimelineField,
                 pinnedTabId = pinnedTabId.originalMethod,
+                followingTabConfigType = followingTabConfigType,
             )
 
             // Restore before X's own deferred selection, so a deep-linked topic tab still wins. The
@@ -230,6 +268,16 @@ private fun pinnedTabConfigFingerprint(
     parameters = listOf(pinnedTimelineType),
     returnType = "V"
 )
+
+private fun followingTabConfigFingerprint(tabConfigType: String) =
+    Fingerprint(
+        superclass = tabConfigType,
+        definingClass = tabConfigType.substringBeforeLast('/') + "/",
+        name = "toString",
+        parameters = emptyList(),
+        returnType = STRING_DESCRIPTOR,
+        strings = listOf("Following"),
+    )
 
 private fun Method.isInstanceMethod(expectedParameterTypes: List<String>): Boolean =
     !AccessFlags.STATIC.isSet(accessFlags) &&
@@ -290,6 +338,7 @@ private fun installPinnedTabKeyBridge(
     pinnedTabConfigType: String,
     pinnedTimelineField: FieldReference,
     pinnedTabId: Method,
+    followingTabConfigType: String?,
 ) {
     val route = mutableClassDefBy(routeType)
     if (route.methods.any { method -> method.name == PINNED_HOME_TAB_KEY_NAME }) {
@@ -329,6 +378,13 @@ private fun installPinnedTabKeyBridge(
         moveResult(value, STRING_DESCRIPTOR)
         returnObject(value)
         label(NOT_PINNED_LABEL)
+        if (followingTabConfigType != null) {
+            instanceOf(isPinned, value, followingTabConfigType)
+            ifEqz(isPinned, Target.Local(NOT_FOLLOWING_LABEL))
+            constString(value, FOLLOWING_TAB_SENTINEL)
+            returnObject(value)
+            label(NOT_FOLLOWING_LABEL)
+        }
         constInt(value, 0)
         returnObject(value)
     }

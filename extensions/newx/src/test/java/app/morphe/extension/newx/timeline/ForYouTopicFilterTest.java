@@ -77,32 +77,49 @@ public class ForYouTopicFilterTest {
         assertNull(ForYouTopicFilter.parseTopicOptionText("RegionOption(identifier=123, displayName=US)"));
     }
 
-    @Test(expected = IllegalStateException.class)
-    public void malformedTopicOptionFailsDuringCapture() {
+    @Test
+    public void malformedTopicOptionFailsSoftDuringCapture() {
         ForYouTopicFilter.captureTopicOptions("TOPIC", Collections.singletonList("unexpected"));
+        ForYouTopicFilter.captureTopicOptions(null, Collections.singletonList("unexpected"));
     }
 
-    @Test(expected = IllegalStateException.class)
-    public void nonIterableTopicOptionsFailDuringCapture() {
+    @Test
+    public void nonIterableTopicOptionsFailSoftDuringCapture() {
         ForYouTopicFilter.captureTopicOptions("TOPIC", "unexpected");
     }
 
-    @Test(expected = IllegalStateException.class)
-    public void emptyTopicOptionsFailDuringCapture() {
+    @Test
+    public void emptyTopicOptionsFailSoftDuringCapture() {
         ForYouTopicFilter.captureTopicOptions("TOPIC", Collections.emptyList());
     }
 
-    @Test(expected = IllegalArgumentException.class)
-    public void malformedSerializedTopicIdFailsParsing() {
-        ForYouTopicFilter.parseTopicIds("123,-456");
+    @Test
+    public void malformedSerializedTopicIdIsSkippedSafely() {
+        assertEquals(Collections.singleton("123"), ForYouTopicFilter.parseTopicIds("123,-456,abc,"));
     }
 
-    @Test(expected = IllegalStateException.class)
-    public void invalidConfiguredTopicIdFailsResolution() {
-        ForYouTopicFilter.resolveForYouTopicIds(
-                Collections.singletonList("-123"),
-                true,
-                new LinkedHashSet<>(Arrays.asList("123", "-456"))
+    @Test
+    public void invalidConfiguredTopicIdIsSkippedDuringResolution() {
+        List<String> nativeTopics = Collections.singletonList("-123");
+        assertEquals(
+                Collections.singletonList("123"),
+                ForYouTopicFilter.resolveForYouTopicIds(
+                        nativeTopics,
+                        true,
+                        new LinkedHashSet<>(Arrays.asList("123", "-456"))
+                )
+        );
+        assertSame(
+                nativeTopics,
+                ForYouTopicFilter.resolveForYouTopicIds(
+                        nativeTopics,
+                        true,
+                        new LinkedHashSet<>(Collections.singleton("-456"))
+                )
+        );
+        assertSame(
+                nativeTopics,
+                ForYouTopicFilter.resolveForYouTopicIds(nativeTopics, true, null)
         );
     }
 }

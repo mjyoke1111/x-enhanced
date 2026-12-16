@@ -85,7 +85,76 @@ public final class MediaMerger {
             String username,
             DownloadFileName.PostContext postContext
     ) {
+        boolean isAllPng = true;
+        for (InlineDownloadButton.DownloadItem item : items) {
+            if (item.extension == null || !item.extension.equalsIgnoreCase("png")) {
+                isAllPng = false;
+                break;
+            }
+        }
+
+        String extension = isAllPng ? "png" : "jpg";
+        String mimeType = isAllPng ? "image/png" : "image/jpeg";
+        Bitmap.CompressFormat format = isAllPng ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
+
+        // Reserve destination BEFORE downloading slices or allocating bitmaps so CONFLICT_SKIP
+        // or a lost folder costs zero bandwidth and RAM.
+        String fileName = DownloadFileName.render(
+                DownloadSettings.filenameTemplate(),
+                postContext,
+                0,
+                1,
+                extension
+        );
+        final Uri destinationTree = NewXDownloadFolders.treeUri(NewXDownloadFolders.MediaKind.IMAGES);
+        List<String> subpath = NewXDownloadFolders.authorSubpath(
+                postContext != null ? postContext.screenName : null
+        );
+        final DownloadRequest request;
+        try {
+            request = new DownloadRequest(
+                    items.get(0).url,
+                    Collections.emptyList(),
+                    destinationTree,
+                    subpath,
+                    fileName,
+                    mimeType,
+                    NewXDownloadFolders.conflictPolicy(),
+                    username
+            );
+        } catch (IllegalArgumentException exception) {
+            NewXLogger.printException(() -> LOG_PREFIX + "Invalid NewX download request: " + fileName, exception);
+            InlineDownloadButton.reportDownloadStatus("Failed to save merged image: " + fileName, username);
+            return;
+        }
+
+        SafDestination destination = new SafDestination(LOG);
+        final Reservation reservation;
+        try {
+            reservation = destination.reserve(context, request);
+        } catch (Exception exception) {
+            NewXLogger.printException(() -> LOG_PREFIX + "Failed to create merged image document", exception);
+            if (DestinationLoss.matches(exception)) {
+                NewXDownloadFolders.invalidate(NewXDownloadFolders.MediaKind.IMAGES);
+                InlineDownloadButton.reportDownloadStatus(
+                        InlineDownloadButton.FOLDER_LOST_MESSAGE,
+                        username
+                );
+            } else {
+                InlineDownloadButton.reportDownloadStatus(
+                        "Failed to save merged image: " + fileName,
+                        username
+                );
+            }
+            return;
+        }
+        if (reservation == null) {
+            NewXInAppNotification.showForUser("Merged image already exists: " + fileName, username);
+            return;
+        }
+
         List<File> tempFiles = new ArrayList<>();
+        boolean saved = false;
         try {
             File cacheDir = context.getCacheDir();
             for (int i = 0; i < items.size(); i++) {
@@ -133,7 +202,7 @@ public final class MediaMerger {
                 totalWidth += scaledWidths[i];
             }
 
-            // Step 4: Safety bounds check (avoid exceeding Android canvas limit or OOM)
+            // Safety bounds check (avoid exceeding Android canvas limit or OOM).
             float downscale = 1.0f;
             if (totalWidth > MAX_DIMENSION) {
                 downscale = Math.min(downscale, (float) MAX_DIMENSION / totalWidth);
@@ -164,122 +233,64 @@ public final class MediaMerger {
                 }
             }
 
-            Canvas canvas = new Canvas(mergedBitmap);
-            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+            try {
+                Canvas canvas = new Canvas(mergedBitmap);
+                Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
 
-            int currentX = 0;
-            for (int i = 0; i < count; i++) {
-                Bitmap piece = BitmapFactory.decodeFile(tempFiles.get(i).getAbsolutePath());
-                if (piece == null) {
-                    mergedBitmap.recycle();
-                    NewXInAppNotification.showForUser("Failed to decode image slice " + (i + 1), username);
-                    return;
+                int currentX = 0;
+                for (int i = 0; i < count; i++) {
+                    BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                    decodeOpts.inSampleSize = computeInSampleSize(
+                            widths[i], heights[i], scaledWidths[i], maxHeight);
+                    Bitmap piece = BitmapFactory.decodeFile(tempFiles.get(i).getAbsolutePath(), decodeOpts);
+                    if (piece == null) {
+                        NewXInAppNotification.showForUser("Failed to decode image slice " + (i + 1), username);
+                        return;
+                    }
+                    try {
+                        Rect srcRect = new Rect(0, 0, piece.getWidth(), piece.getHeight());
+                        Rect dstRect = new Rect(currentX, 0, currentX + scaledWidths[i], maxHeight);
+                        canvas.drawBitmap(piece, srcRect, dstRect, paint);
+                    } finally {
+                        piece.recycle();
+                    }
+                    currentX += scaledWidths[i];
                 }
 
-                Rect srcRect = new Rect(0, 0, piece.getWidth(), piece.getHeight());
-                Rect dstRect = new Rect(currentX, 0, currentX + scaledWidths[i], maxHeight);
-                canvas.drawBitmap(piece, srcRect, dstRect, paint);
-                piece.recycle(); // Immediately free piece memory
-                currentX += scaledWidths[i];
-            }
-
-            boolean isAllPng = true;
-            for (InlineDownloadButton.DownloadItem item : items) {
-                if (item.extension == null || !item.extension.equalsIgnoreCase("png")) {
-                    isAllPng = false;
-                    break;
-                }
-            }
-
-            String extension = isAllPng ? "png" : "jpg";
-            String mimeType = isAllPng ? "image/png" : "image/jpeg";
-            Bitmap.CompressFormat format = isAllPng ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
-
-            // One output for the whole action, so render without a media index.
-            String fileName = DownloadFileName.render(
-                    DownloadSettings.filenameTemplate(),
-                    postContext,
-                    0,
-                    1,
-                    extension
-            );
-
-            // Reserve before encoding so a skipped merge costs no work.
-            final Uri destinationTree = NewXDownloadFolders.treeUri(NewXDownloadFolders.MediaKind.IMAGES);
-            final DownloadRequest request;
-            try {
-                request = new DownloadRequest(
-                        items.get(0).url,
-                        Collections.emptyList(),
-                        destinationTree,
-                        Collections.emptyList(),
-                        fileName,
-                        mimeType,
-                        NewXDownloadFolders.conflictPolicy(),
-                        username
-                );
-            } catch (IllegalArgumentException exception) {
-                mergedBitmap.recycle();
-                NewXLogger.printException(() -> LOG_PREFIX + "Invalid NewX download request: " + fileName, exception);
-                InlineDownloadButton.reportDownloadStatus("Failed to save merged image: " + fileName, username);
-                return;
-            }
-
-            SafDestination destination = new SafDestination(LOG);
-            final Reservation reservation;
-            try {
-                reservation = destination.reserve(context, request);
-            } catch (Exception exception) {
-                mergedBitmap.recycle();
-                NewXLogger.printException(() -> LOG_PREFIX + "Failed to create merged image document", exception);
-                if (DestinationLoss.matches(exception)) {
-                    NewXDownloadFolders.invalidate(NewXDownloadFolders.MediaKind.IMAGES);
+                try {
+                    writeMergedBitmap(context, mergedBitmap, reservation.documentUri(), format);
+                    saved = true;
+                    NewXLogger.printInfo(() -> LOG_PREFIX + "Successfully merged and saved " + reservation.fileName());
                     InlineDownloadButton.reportDownloadStatus(
-                            InlineDownloadButton.FOLDER_LOST_MESSAGE,
-                            username
-                    );
-                } else {
-                    InlineDownloadButton.reportDownloadStatus(
-                            "Failed to save merged image: " + fileName,
-                            username
-                    );
-                }
-                return;
-            }
-            if (reservation == null) {
-                mergedBitmap.recycle();
-                NewXInAppNotification.showForUser("Merged image already exists: " + fileName, username);
-                return;
-            }
-
-            try {
-                writeMergedBitmap(context, mergedBitmap, reservation.documentUri(), format);
-                NewXLogger.printInfo(() -> LOG_PREFIX + "Successfully merged and saved " + reservation.fileName());
-                InlineDownloadButton.reportDownloadStatus(
-                        "Merged image saved: " + reservation.fileName(), username);
-            } catch (Exception exception) {
-                destination.discard(context, reservation);
-                NewXLogger.printException(() -> LOG_PREFIX + "Failed to write merged image", exception);
-                if (DestinationLoss.matches(exception)) {
-                    NewXDownloadFolders.invalidate(NewXDownloadFolders.MediaKind.IMAGES);
-                    InlineDownloadButton.reportDownloadStatus(
-                            InlineDownloadButton.FOLDER_LOST_MESSAGE,
-                            username
-                    );
-                } else {
-                    InlineDownloadButton.reportDownloadStatus(
-                            "Failed to save merged image: " + fileName,
-                            username
-                    );
+                            "Merged image saved: " + reservation.fileName(), username);
+                } catch (Exception exception) {
+                    NewXLogger.printException(() -> LOG_PREFIX + "Failed to write merged image", exception);
+                    if (DestinationLoss.matches(exception)) {
+                        NewXDownloadFolders.invalidate(NewXDownloadFolders.MediaKind.IMAGES);
+                        InlineDownloadButton.reportDownloadStatus(
+                                InlineDownloadButton.FOLDER_LOST_MESSAGE,
+                                username
+                        );
+                    } else {
+                        InlineDownloadButton.reportDownloadStatus(
+                                "Failed to save merged image: " + fileName,
+                                username
+                        );
+                    }
                 }
             } finally {
                 mergedBitmap.recycle();
             }
-
         } catch (Throwable t) {
             NewXLogger.printException(() -> LOG_PREFIX + "Failed to merge images", t);
             NewXInAppNotification.showForUser("Failed to merge images", username);
         } finally {
+            if (!saved) {
+                try {
+                    destination.discard(context, reservation);
+                } catch (Throwable ignored) {
+                }
+            }
             for (File tempFile : tempFiles) {
                 try {
                     if (tempFile.exists()) {
@@ -289,6 +300,15 @@ public final class MediaMerger {
                 }
             }
         }
+    }
+
+    private static int computeInSampleSize(int srcW, int srcH, int targetW, int targetH) {
+        int sample = 1;
+        if (targetW <= 0 || targetH <= 0) return 1;
+        while ((srcW / (sample * 2)) >= targetW && (srcH / (sample * 2)) >= targetH) {
+            sample *= 2;
+        }
+        return sample;
     }
 
     private static boolean downloadToFile(String url, File targetFile) {

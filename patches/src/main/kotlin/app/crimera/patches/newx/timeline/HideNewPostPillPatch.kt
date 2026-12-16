@@ -46,7 +46,7 @@ val hideNewPostPillPatch =
                 id = "newx.timeline.hide_new_post_pill",
                 category = Categories.TIMELINE,
                 strings = settingStrings("piko_newx_hide_new_post_pill"),
-                order = 200,
+                order = 220,
                 defaultValue = true,
             )
 

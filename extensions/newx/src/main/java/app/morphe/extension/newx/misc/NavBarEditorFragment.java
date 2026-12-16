@@ -4,12 +4,16 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -28,6 +32,7 @@ import app.morphe.extension.crimera.settings.SettingsUi;
 import app.morphe.extension.crimera.settings.SettingsNode;
 import app.morphe.extension.crimera.settings.SettingsRegistry;
 import app.morphe.extension.crimera.settings.StringSetSetting;
+import app.morphe.extension.crimera.sheet.IconView;
 import app.morphe.extension.crimera.ui.ButtonView;
 import app.morphe.extension.crimera.ui.ChoiceRow;
 import app.morphe.extension.crimera.ui.DialogView;
@@ -57,6 +62,7 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
     @Nullable private TextView availableHeader;
     private boolean dropHandled;
     private boolean hasPendingChanges;
+    private boolean needsRebuild;
     @Nullable private Row draggingRow;
     private float dragViewportY;
     private final Runnable dragScrollRunnable = new Runnable() {
@@ -98,18 +104,40 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        needsRebuild = true;
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         Activity activity = getActivity();
         if (activity instanceof NewXSettingsActivity settingsActivity) {
             settingsActivity.setPageTitle(StringRef.str("piko_newx_nav_editor_title"));
         }
-        rebuildRows();
+        if (needsRebuild) {
+            rebuildRows();
+        }
+    }
+
+    @Override
+    public void onDestroyView() {
+        stopDragScrolling();
+        rowsContainer = null;
+        scrollView = null;
+        restartButton = null;
+        restartFooter = null;
+        availableHeader = null;
+        shownRows.clear();
+        availableRows.clear();
+        super.onDestroyView();
     }
 
     private void rebuildRows() {
         DropIndicatorLayout container = rowsContainer;
         if (container == null) return;
+        needsRebuild = false;
 
         container.removeAllViews();
         shownRows.clear();
@@ -136,10 +164,11 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
         addSectionHeader(context, "piko_newx_nav_editor_shown");
         for (String tabId : orderedTabs) {
             if (!shownTabIds.contains(tabId)) continue;
-            Row row = createTabRow(context, tabId, true);
+            Row row = createTabRow(context, tabId, true, true);
             shownRows.add(row);
             addRow(container, row);
         }
+        refreshShownRowControls();
 
         container.addView(SettingsUi.divider(context));
         availableHeader = addSectionHeader(context, "piko_newx_nav_editor_available");
@@ -148,7 +177,7 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
             boolean shownWithoutReplacement =
                     shownTabIds.contains(tabId) && config.destinationFor(tabId) == null;
             if (shownWithoutReplacement) continue;
-            Row row = createTabRow(context, tabId, false);
+            Row row = createTabRow(context, tabId, false, false);
             availableRows.add(row);
             addRow(container, row);
         }
@@ -164,15 +193,7 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
     }
 
     private TextView addSectionHeader(Context context, String titleResourceName) {
-        TextView header = SettingsUi.summaryText(context);
-        header.setText(StringRef.str(titleResourceName));
-        header.setTextColor(Theme.primaryAccent(context));
-        header.setPadding(
-                Theme.dpToPx(context, 24f),
-                Theme.dpToPx(context, 18f),
-                Theme.dpToPx(context, 24f),
-                Theme.dpToPx(context, 8f)
-        );
+        TextView header = Theme.sectionHeader(context, StringRef.str(titleResourceName));
         rowsContainer.addView(header, new LinearLayout.LayoutParams(-1, -2));
         return header;
     }
@@ -316,6 +337,7 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
 
     private View buildRestartRow(Context context) {
         LinearLayout footer = new LinearLayout(context);
+        footer.setOrientation(LinearLayout.VERTICAL);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(
                 Theme.dpToPx(context, 16f),
@@ -331,7 +353,47 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
         restartButton.setEnabled(hasPendingChanges);
         restartButton.setOnClickListener(ignored -> confirmRestart());
         footer.addView(restartButton, new LinearLayout.LayoutParams(-1, -2));
+
+        ButtonView resetButton = new ButtonView(
+                context,
+                ButtonView.ButtonStyle.TONAL,
+                StringRef.str("piko_newx_nav_editor_reset")
+        );
+        resetButton.setOnClickListener(ignored -> confirmReset());
+        LinearLayout.LayoutParams resetParams = new LinearLayout.LayoutParams(-1, -2);
+        resetParams.topMargin = Theme.dpToPx(context, 8f);
+        footer.addView(resetButton, resetParams);
         return footer;
+    }
+
+    private void confirmReset() {
+        Context context = requireContext();
+        DialogView dialog =
+                new DialogView(context)
+                        .setTitle(StringRef.str("piko_newx_nav_editor_reset_title"))
+                        .setSubtitle(StringRef.str("piko_newx_nav_editor_reset_message"));
+        dialog.getDialog().setCanceledOnTouchOutside(true);
+
+        ButtonView cancel =
+                SettingsUi.dialogButton(
+                        context,
+                        StringRef.str("piko_newx_settings_cancel")
+                );
+        cancel.setOnClickListener(ignored -> dialog.dismiss());
+
+        ButtonView reset =
+                SettingsUi.dialogButton(
+                        context,
+                        StringRef.str("piko_newx_nav_editor_reset_confirm")
+                );
+        reset.setOnClickListener(ignored -> {
+            dialog.dismiss();
+            NavBarConfig.shared().reset();
+            markChanged();
+            rebuildRows();
+        });
+
+        dialog.addButton(cancel).addButton(reset).show();
     }
 
     private void confirmRestart() {
@@ -363,19 +425,24 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
         dialog.addButton(cancel).addButton(restart).show();
     }
 
-    private Row createTabRow(Context context, String tabId, boolean showReplacement) {
+    private Row createTabRow(
+            Context context,
+            String tabId,
+            boolean showReplacement,
+            boolean isShownSectionRow
+    ) {
         Row row = new Row(tabId, null, showReplacement);
-        createRowView(context, row);
+        createRowView(context, row, isShownSectionRow);
         return row;
     }
 
     private Row createDestinationRow(Context context, String destinationId) {
         Row row = new Row(null, destinationId, false);
-        createRowView(context, row);
+        createRowView(context, row, false);
         return row;
     }
 
-    private void createRowView(Context context, Row row) {
+    private void createRowView(Context context, Row row, boolean isShownSectionRow) {
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setGravity(Gravity.CENTER_VERTICAL);
@@ -400,8 +467,13 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
         row.handle.setOnLongClickListener(dragListener);
         View.OnTouchListener touchRecorder = (view, event) -> {
             if (event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
-                row.dragTouchX = view.getLeft() + Math.round(event.getX());
-                row.dragTouchY = view.getTop() + Math.round(event.getY());
+                if (view == row.root) {
+                    row.dragTouchX = Math.round(event.getX());
+                    row.dragTouchY = Math.round(event.getY());
+                } else {
+                    row.dragTouchX = view.getLeft() + Math.round(event.getX());
+                    row.dragTouchY = view.getTop() + Math.round(event.getY());
+                }
             }
             return false;
         };
@@ -426,8 +498,116 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
         row.iconView.setOnLongClickListener(dragListener);
         row.titleView.setOnLongClickListener(dragListener);
 
+        if (isShownSectionRow) {
+            LinearLayout controls = new LinearLayout(context);
+            controls.setOrientation(LinearLayout.HORIZONTAL);
+            controls.setGravity(Gravity.CENTER_VERTICAL);
+            row.moveUpButton = buildReorderIconButton(
+                    context,
+                    IconView.IconType.CHEVRON_UP,
+                    StringRef.str("piko_newx_nav_editor_move_up"),
+                    ignored -> moveShownBy(row, -1)
+            );
+            row.moveDownButton = buildReorderIconButton(
+                    context,
+                    IconView.IconType.CHEVRON_DOWN,
+                    StringRef.str("piko_newx_nav_editor_move_down"),
+                    ignored -> moveShownBy(row, 1)
+            );
+            controls.addView(row.moveUpButton);
+            controls.addView(row.moveDownButton);
+            root.addView(controls, new LinearLayout.LayoutParams(-2, -2));
+        }
+
+        root.setClickable(true);
+        root.setFocusable(true);
+        root.setOnClickListener(ignored -> onRowTapped(row));
         SettingsUi.applyRippleBackground(root);
         row.refresh();
+    }
+
+    private View buildReorderIconButton(
+            Context context,
+            IconView.IconType iconType,
+            CharSequence contentDescription,
+            View.OnClickListener listener
+    ) {
+        FrameLayout container = new FrameLayout(context);
+        int buttonSize = Theme.dpToPx(context, 36f);
+        container.setLayoutParams(new LinearLayout.LayoutParams(buttonSize, buttonSize));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.BLACK);
+        container.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(Theme.rippleColor(context)),
+                null,
+                mask
+        ));
+        container.setContentDescription(contentDescription);
+        container.setClickable(true);
+        container.setFocusable(true);
+        container.setOnClickListener(listener);
+
+        IconView icon = new IconView(context, iconType, Theme.secondaryText(context));
+        int iconSize = Theme.dpToPx(context, 18f);
+        FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(iconSize, iconSize);
+        iconParams.gravity = Gravity.CENTER;
+        container.addView(icon, iconParams);
+        return container;
+    }
+
+    private void refreshShownRowControls() {
+        int count = shownRows.size();
+        for (int index = 0; index < count; index++) {
+            Row row = shownRows.get(index);
+            if (row.moveUpButton != null) {
+                boolean canMoveUp = index > 0;
+                row.moveUpButton.setEnabled(canMoveUp);
+                row.moveUpButton.setAlpha(canMoveUp ? 1f : 0.3f);
+            }
+            if (row.moveDownButton != null) {
+                boolean canMoveDown = index < count - 1;
+                row.moveDownButton.setEnabled(canMoveDown);
+                row.moveDownButton.setAlpha(canMoveDown ? 1f : 0.3f);
+            }
+        }
+    }
+
+    private void moveShownBy(Row row, int delta) {
+        int currentIndex = shownRows.indexOf(row);
+        int targetIndex = currentIndex + delta;
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= shownRows.size()) return;
+        shownRows.remove(currentIndex);
+        shownRows.add(targetIndex, row);
+        markChanged();
+        persistLayout();
+        rebuildRows();
+    }
+
+    private void onRowTapped(Row row) {
+        if (row.isShown()) {
+            removeFromShown(row);
+            return;
+        }
+        if (row.isDestination()) {
+            if (shownRows.size() >= NavBarConfig.MAX_VISIBLE_ITEMS) {
+                Utils.showToastShort(StringRef.str("piko_newx_nav_editor_max_shown"));
+                return;
+            }
+            addDestinationToShown(row.destinationId, shownRows.size());
+            return;
+        }
+        if (row.tabId == null) return;
+        Row existingSlot = findShownNativeRow(row.tabId);
+        if (existingSlot != null) {
+            showNativeTab(row.tabId, shownRows.indexOf(existingSlot));
+            return;
+        }
+        if (shownRows.size() >= NavBarConfig.MAX_VISIBLE_ITEMS) {
+            Utils.showToastShort(StringRef.str("piko_newx_nav_editor_max_shown"));
+            return;
+        }
+        showNativeTab(row.tabId, shownRows.size());
     }
 
     private Set<String> assignedDestinations(NavBarConfig config) {
@@ -545,7 +725,7 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
 
     private void updateDropIndicator(Row source, float y) {
         if (!isShownSection(y)) {
-            if (source.isShown() && availableHeader != null) {
+            if (source.isShown() && shownRows.size() > 1 && availableHeader != null) {
                 rowsContainer.showDropTarget(availableHeader);
                 return;
             }
@@ -721,6 +901,10 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
 
     private void removeFromShown(Row source) {
         if (source.tabId == null) return;
+        if (shownRows.size() <= 1) {
+            Utils.showToastShort(StringRef.str("piko_newx_nav_editor_min_one"));
+            return;
+        }
         NavBarConfig config = NavBarConfig.shared();
         String destinationId = config.destinationFor(source.tabId);
         if (destinationId != null) config.setReplacement(source.tabId, null);
@@ -762,6 +946,8 @@ public final class NavBarEditorFragment extends CustomScreenFragment {
         TextView handle;
         ImageView iconView;
         TextView titleView;
+        @Nullable View moveUpButton;
+        @Nullable View moveDownButton;
         int dragTouchX = -1;
         int dragTouchY = -1;
 

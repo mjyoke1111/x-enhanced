@@ -94,17 +94,14 @@ final class BookmarkFolderSheet {
                 .setFloatingTrayStyle(true);
         sheet.setTitle(str("piko_newx_bookmark_folders_title"));
 
-        final boolean[] browseClicked = new boolean[]{false};
         ButtonView browseButton = new ButtonView(
                 activity,
                 ButtonView.ButtonStyle.TEXT,
                 str("piko_newx_bookmark_folders_open_all")
         );
         browseButton.setPill(true);
-        browseButton.setOnClickListener(ignored -> {
-            browseClicked[0] = true;
-            sheet.dismiss(() -> BookmarkFoldersScreen.show(activity));
-        });
+        browseButton.setOnClickListener(ignored ->
+                sheet.dismiss(() -> BookmarkFoldersScreen.show(activity)));
         sheet.setHeaderTrailingView(browseButton);
 
         LinearLayout listContainer = new LinearLayout(activity);
@@ -129,10 +126,12 @@ final class BookmarkFolderSheet {
             hoveredSavedBackground[0] = null;
         };
 
+        final boolean[] dismissedFired = new boolean[]{false};
         sheet.setOnOverlayCleanup(() -> {
             holdingGesture[0] = false;
             clearHoverHighlight.run();
-            if (onDismissed != null && !browseClicked[0]) {
+            if (onDismissed != null && !dismissedFired[0]) {
+                dismissedFired[0] = true;
                 onDismissed.run();
             }
         });
@@ -323,11 +322,15 @@ final class BookmarkFolderSheet {
 
         ButtonView create = SettingsUi.sheetButton(activity, str("piko_newx_bookmark_folders_create"));
         create.setOnClickListener(ignored -> {
+            String rawName = input.getText().toString();
             BookmarkFolderStore.BookmarkFolder created =
-                    BookmarkFolderStore.shared().createFolder(activity, input.getText().toString());
+                    BookmarkFolderStore.shared().createFolder(activity, rawName);
             if (created != null) {
                 tray.dismiss();
                 onCreated.onCreated(created);
+            } else if (!rawName.trim().isEmpty()
+                    && BookmarkFolderStore.shared().hasFolderNamed(activity, rawName, null)) {
+                Utils.showToastShort(str("piko_newx_bookmark_folders_duplicate_name"));
             }
         });
 

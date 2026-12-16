@@ -1,7 +1,9 @@
 package app.morphe.extension.newx.settings;
 
 import android.app.Activity;
+import android.content.Context;
 
+import java.lang.ref.WeakReference;
 import java.util.List;
 
 import app.morphe.extension.crimera.logging.LogExporter;
@@ -11,34 +13,47 @@ import app.morphe.extension.shared.Utils;
 
 public final class ServerLogExportAction implements SettingsActionHandler {
     private static final LogExporter EXPORTER = new LogExporter(
-            "Piko NewX server logs",
-            "piko-server-logs.txt",
+            "X Enhanced server logs",
+            "x-enhanced-server-logs.txt",
             "(No server errors were captured.)"
     );
 
     @Override
     public void run(Activity activity) {
-        if (activity == null) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
 
+        Context appContext = activity.getApplicationContext();
+        WeakReference<Activity> activityRef = new WeakReference<>(activity);
         List<String> entries = NewXLogger.snapshotServerLogs();
         Thread exporter = new Thread(
-                () -> export(activity, entries),
+                () -> export(appContext, activityRef, entries),
                 "piko-newx-server-log-export"
         );
+        exporter.setDaemon(true);
         exporter.start();
     }
 
-    private static void export(Activity activity, List<String> entries) {
+    private static void export(
+            Context appContext,
+            WeakReference<Activity> activityRef,
+            List<String> entries
+    ) {
         try {
-            EXPORTER.write(activity.getApplicationContext(), entries);
-            showToast(activity, "piko_newx_server_logs_saved");
+            EXPORTER.write(appContext, entries);
+            showToast(activityRef, "piko_newx_server_logs_saved");
         } catch (Exception exception) {
             NewXLogger.printException(() -> "Failed to export NewX server logs", exception);
-            showToast(activity, "piko_newx_server_logs_save_failed");
+            showToast(activityRef, "piko_newx_server_logs_save_failed");
         }
     }
 
-    private static void showToast(Activity activity, String resourceName) {
-        activity.runOnUiThread(() -> Utils.showToastShort(StringRef.str(resourceName)));
+    private static void showToast(WeakReference<Activity> activityRef, String resourceName) {
+        Activity activity = activityRef.get();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                Utils.showToastShort(StringRef.str(resourceName));
+            }
+        });
     }
 }

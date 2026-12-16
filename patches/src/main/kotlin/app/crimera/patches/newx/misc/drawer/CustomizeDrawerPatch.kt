@@ -695,7 +695,8 @@ private fun replaceDrawerTabOpenerBody(
         relocateBranchTargets = false,
     ) {
         sget(0, fieldReference("${navigation.enumType}->$enumEntry:${navigation.enumType}"))
-        sget(1, fieldReference("$DRAWER_TAB_OPENER_DESCRIPTOR->component:$OBJECT_DESCRIPTOR"))
+        invokeStatic(methodReference("$DRAWER_TAB_OPENER_DESCRIPTOR->getComponent()$OBJECT_DESCRIPTOR"))
+        moveResult(1, OBJECT_DESCRIPTOR)
         ifEqz(1, Target.Local(DRAWER_TAB_DONE_LABEL))
         checkCast(1, navigation.componentClass)
         iget(2, 1, navigation.tabChangeFunctionField)
@@ -741,7 +742,7 @@ val customizeNewXDrawerPatch =
                 id = "newx.navigation.show_piko_settings_in_drawer",
                 category = Categories.NAVIGATION,
                 strings = settingStrings("piko_newx_show_piko_settings_in_drawer"),
-                order = 100,
+                order = 150,
                 defaultValue = true,
                 visible = false,
             )
@@ -751,7 +752,7 @@ val customizeNewXDrawerPatch =
                 id = "newx.navigation.show_messages_in_drawer",
                 category = Categories.NAVIGATION,
                 strings = settingStrings("piko_newx_show_messages_in_drawer"),
-                order = 110,
+                order = 160,
                 defaultValue = false,
                 visible = false,
             )
@@ -761,7 +762,7 @@ val customizeNewXDrawerPatch =
                 id = "newx.navigation.show_grok_in_drawer",
                 category = Categories.NAVIGATION,
                 strings = settingStrings("piko_newx_show_grok_in_drawer"),
-                order = 120,
+                order = 170,
                 defaultValue = false,
                 visible = false,
             )
@@ -771,7 +772,7 @@ val customizeNewXDrawerPatch =
                 id = "newx.navigation.show_notifications_in_drawer",
                 category = Categories.NAVIGATION,
                 strings = settingStrings("piko_newx_show_notifications_in_drawer"),
-                order = 130,
+                order = 180,
                 defaultValue = false,
                 visible = false,
             )

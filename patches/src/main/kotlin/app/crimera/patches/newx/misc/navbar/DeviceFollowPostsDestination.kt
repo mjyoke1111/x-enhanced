@@ -4,6 +4,7 @@ import app.crimera.bytecode.RegisterLimit
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
+import app.crimera.patches.common.requireAtMostOne
 import app.crimera.patches.common.scopedMatchAllOrNull
 import app.crimera.patches.newx.misc.inlineactions.provesParameterValue
 import app.crimera.patches.settings.SettingsRegistrationState
@@ -100,11 +101,14 @@ private fun resolveDeviceFollowRoute(): DeviceFollowRoute? {
         definingClass = "Lcom/x/navigation/",
         filters = listOf(string(DEVICE_FOLLOW_PATH)),
     ).scopedMatchAllOrNull().orEmpty()
-    val method = matches.singleOrNull()?.originalMethod ?: return null
+    val method = requireAtMostOne("NewX device follow route method", matches)?.originalMethod ?: return null
     val code = method.implementation?.instructions?.toList() ?: return null
-    val anchor = code.indices.singleOrNull {
-        code[it].getReference<StringReference>()?.string == DEVICE_FOLLOW_PATH
-    } ?: return null
+    val anchor = requireAtMostOne(
+        "NewX device follow path string",
+        code.indices.filter {
+            code[it].getReference<StringReference>()?.string == DEVICE_FOLLOW_PATH
+        },
+    ) ?: return null
     if (code.getOrNull(anchor + 3)?.opcode != Opcode.IF_EQZ) return null
     val allocation = code.getOrNull(anchor + 4)?.takeIf { it.opcode == Opcode.NEW_INSTANCE } ?: return null
     val all = code.getOrNull(anchor + 5)?.takeIf { it.opcode == Opcode.SGET_OBJECT } ?: return null
@@ -131,9 +135,12 @@ private fun resolveDeviceFollowRoute(): DeviceFollowRoute? {
 /** Captures the navigator passed by X to the same component that owns the bottom tab click. */
 private fun resolveNavigatorCapture(owner: String, navigatorType: String): NavigatorCapture? {
     val component = mutableClassDefBy(owner)
-    val constructor = component.methods.singleOrNull { method ->
-        method.name == "<init>" && method.parameterTypes.count { it == navigatorType } == 1
-    } ?: return null
+    val constructor = requireAtMostOne(
+        "NewX device follow navigator constructor",
+        component.methods.filter { method ->
+            method.name == "<init>" && method.parameterTypes.count { it == navigatorType } == 1
+        },
+    ) ?: return null
     val precedingParams = constructor.parameterTypes.takeWhile { it != navigatorType }
     val navigator = constructor.p0Register + 1 + precedingParams.sumOf { type ->
         if (type == "J" || type == "D") 2 else 1

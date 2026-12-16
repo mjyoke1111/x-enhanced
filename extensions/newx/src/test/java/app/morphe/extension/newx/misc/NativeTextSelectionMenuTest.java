@@ -79,4 +79,69 @@ public class NativeTextSelectionMenuTest {
         assertFalse(NativeTextSelectionMenu.isSamsungPriorityTranslator("com.deepl.mobiletranslator"));
         assertFalse(NativeTextSelectionMenu.isSamsungPriorityTranslator(null));
     }
+
+    @Test
+    public void normalizesWebSearchQueryAndRejectsBlankSelections() {
+        assertNull(NativeTextSelectionMenu.normalizeWebSearchQuery(null));
+        assertNull(NativeTextSelectionMenu.normalizeWebSearchQuery(""));
+        assertNull(NativeTextSelectionMenu.normalizeWebSearchQuery("   \n\t  "));
+        assertEquals("hello world", NativeTextSelectionMenu.normalizeWebSearchQuery("  hello world \n"));
+    }
+
+    @Test
+    public void buildsSearchUrlsForAllConfiguredEngines() {
+        assertEquals(
+                "https://www.google.com/search?q=hello+world+%26+more",
+                NativeTextSelectionMenu.buildSearchUrl("google", "", " hello world & more ")
+        );
+        assertEquals(
+                "https://www.google.com/search?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("system", "", "hello world")
+        );
+        assertEquals(
+                "https://duckduckgo.com/?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("duckduckgo", "", "hello world")
+        );
+        assertEquals(
+                "https://www.perplexity.ai/search?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("perplexity", "", "hello world")
+        );
+        assertEquals(
+                "https://kagi.com/search?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("kagi", "", "hello world")
+        );
+        assertEquals(
+                "https://x.com/search?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("x_search", "", "hello world")
+        );
+        assertEquals(
+                "https://search.example.org/?query=hello+world&lang=en",
+                NativeTextSelectionMenu.buildSearchUrl(
+                        "custom",
+                        "https://search.example.org/?query=%s&lang=en",
+                        "hello world"
+                )
+        );
+        // Invalid or empty custom template falls back cleanly to Google browser search.
+        assertEquals(
+                "https://www.google.com/search?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("custom", "", "hello world")
+        );
+        assertEquals(
+                "https://www.google.com/search?q=hello+world",
+                NativeTextSelectionMenu.buildSearchUrl("custom", "javascript:%s", "hello world")
+        );
+        assertNull(NativeTextSelectionMenu.buildSearchUrl("google", "", "   "));
+    }
+
+    @Test
+    public void validatesCustomSearchUrlTemplates() {
+        assertTrue(NativeTextSelectionMenu.isValidCustomSearchUrl(null));
+        assertTrue(NativeTextSelectionMenu.isValidCustomSearchUrl(""));
+        assertTrue(NativeTextSelectionMenu.isValidCustomSearchUrl("https://searx.example.com/search?q=%s"));
+        assertTrue(NativeTextSelectionMenu.isValidCustomSearchUrl("http://localhost:8080/search?q=%s"));
+        assertFalse(NativeTextSelectionMenu.isValidCustomSearchUrl("https://searx.example.com/search"));
+        assertFalse(NativeTextSelectionMenu.isValidCustomSearchUrl("javascript:alert(%s)"));
+        assertFalse(NativeTextSelectionMenu.isValidCustomSearchUrl("https:///search?q=%s"));
+    }
 }

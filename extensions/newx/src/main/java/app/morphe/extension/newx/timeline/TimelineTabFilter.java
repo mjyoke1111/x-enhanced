@@ -1,5 +1,6 @@
 package app.morphe.extension.newx.timeline;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -54,7 +55,13 @@ public final class TimelineTabFilter {
             }
             filtered.add(element);
         }
-        return changed ? filtered.toArray(new Object[0]) : elements;
+        if (!changed) return elements;
+        Class<?> componentType = elements.getClass().getComponentType();
+        Object[] result = (Object[]) Array.newInstance(
+                componentType != null ? componentType : Object.class,
+                filtered.size()
+        );
+        return filtered.toArray(result);
     }
 
     private static String hiddenTabName(String visibility) {

@@ -48,11 +48,13 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
         final String settingId;
         final String titleResourceName;
         final String catalogIconId;
+        final boolean defaultValue;
 
-        Shortcut(String settingId, String titleResourceName, String catalogIconId) {
+        Shortcut(String settingId, String titleResourceName, String catalogIconId, boolean defaultValue) {
             this.settingId = settingId;
             this.titleResourceName = titleResourceName;
             this.catalogIconId = catalogIconId;
+            this.defaultValue = defaultValue;
         }
     }
 
@@ -60,33 +62,39 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
             new Shortcut(
                     "newx.navigation.show_piko_settings_in_drawer",
                     "piko_newx_settings_title",
-                    "DRAWER_SHORTCUT_PIKO"
+                    "DRAWER_SHORTCUT_PIKO",
+                    true
             ),
             new Shortcut(
                     "newx.navigation.show_messages_in_drawer",
                     "piko_newx_nav_bar_dm",
-                    "DRAWER_SHORTCUT_MESSAGES"
+                    "DRAWER_SHORTCUT_MESSAGES",
+                    false
             ),
             new Shortcut(
                     "newx.navigation.show_grok_in_drawer",
                     "piko_newx_nav_bar_grok",
-                    "DRAWER_SHORTCUT_GROK"
+                    "DRAWER_SHORTCUT_GROK",
+                    false
             ),
             new Shortcut(
                     "newx.navigation.show_notifications_in_drawer",
                     "piko_newx_nav_bar_notifications",
-                    "DRAWER_SHORTCUT_NOTIFICATIONS"
+                    "DRAWER_SHORTCUT_NOTIFICATIONS",
+                    false
             ),
             new Shortcut(
                     "newx.bookmarks.show_in_drawer",
                     "piko_newx_bookmark_folders_title",
-                    "DRAWER_SHORTCUT_BOOKMARK_FOLDERS"
+                    "DRAWER_SHORTCUT_BOOKMARK_FOLDERS",
+                    false
             ),
     };
 
     @Nullable private LinearLayout rowsContainer;
     private ButtonView restartButton;
     private boolean hasPendingChanges;
+    private boolean needsRebuild;
 
     @Override
     public View onCreateView(
@@ -114,17 +122,33 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        needsRebuild = true;
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         Activity activity = getActivity();
         if (activity instanceof NewXSettingsActivity settingsActivity) {
             settingsActivity.setPageTitle(StringRef.str("piko_newx_drawer_editor_title"));
         }
-        rebuildRows();
+        if (needsRebuild) {
+            rebuildRows();
+        }
+    }
+
+    @Override
+    public void onDestroyView() {
+        rowsContainer = null;
+        restartButton = null;
+        super.onDestroyView();
     }
 
     private View buildRestartRow(Context context) {
         LinearLayout footer = new LinearLayout(context);
+        footer.setOrientation(LinearLayout.VERTICAL);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(
                 Theme.dpToPx(context, 16f),
@@ -140,7 +164,60 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
         restartButton.setEnabled(hasPendingChanges);
         restartButton.setOnClickListener(ignored -> confirmRestart());
         footer.addView(restartButton, new LinearLayout.LayoutParams(-1, -2));
+
+        ButtonView resetButton = new ButtonView(
+                context,
+                ButtonView.ButtonStyle.TONAL,
+                StringRef.str("piko_newx_drawer_editor_reset")
+        );
+        resetButton.setOnClickListener(ignored -> confirmReset());
+        LinearLayout.LayoutParams resetParams = new LinearLayout.LayoutParams(-1, -2);
+        resetParams.topMargin = Theme.dpToPx(context, 8f);
+        footer.addView(resetButton, resetParams);
         return footer;
+    }
+
+    private void confirmReset() {
+        Context context = requireContext();
+        DialogView dialog =
+                new DialogView(context)
+                        .setTitle(StringRef.str("piko_newx_drawer_editor_reset_title"))
+                        .setSubtitle(StringRef.str("piko_newx_drawer_editor_reset_message"));
+        dialog.getDialog().setCanceledOnTouchOutside(true);
+
+        ButtonView cancel =
+                SettingsUi.dialogButton(
+                        context,
+                        StringRef.str("piko_newx_settings_cancel")
+                );
+        cancel.setOnClickListener(ignored -> dialog.dismiss());
+
+        ButtonView reset =
+                SettingsUi.dialogButton(
+                        context,
+                        StringRef.str("piko_newx_drawer_editor_reset_confirm")
+                );
+        reset.setOnClickListener(ignored -> {
+            dialog.dismiss();
+            resetToDefaults();
+            markChanged();
+            rebuildRows();
+        });
+
+        dialog.addButton(cancel).addButton(reset).show();
+    }
+
+    private static void resetToDefaults() {
+        for (Shortcut shortcut : SHORTCUTS) {
+            Setting<?> setting = SettingsRegistry.settingOrNull(shortcut.settingId);
+            if (setting instanceof BooleanSetting toggle) {
+                toggle.save(shortcut.defaultValue);
+            }
+        }
+        Setting<?> hiddenSetting = SettingsRegistry.settingOrNull(HIDDEN_ITEMS_ID);
+        if (hiddenSetting instanceof StringSetSetting hidden) {
+            hidden.save(Collections.emptySet());
+        }
     }
 
     private void markChanged() {
@@ -180,6 +257,7 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
     private void rebuildRows() {
         LinearLayout container = rowsContainer;
         if (container == null) return;
+        needsRebuild = false;
         container.removeAllViews();
 
         Context context = requireContext();
@@ -244,16 +322,7 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
     }
 
     private TextView sectionHeader(Context context, String titleResourceName) {
-        TextView header = SettingsUi.summaryText(context);
-        header.setText(StringRef.str(titleResourceName));
-        header.setTextColor(Theme.primaryAccent(context));
-        header.setPadding(
-                Theme.dpToPx(context, 24f),
-                Theme.dpToPx(context, 18f),
-                Theme.dpToPx(context, 24f),
-                Theme.dpToPx(context, 8f)
-        );
-        return header;
+        return Theme.sectionHeader(context, StringRef.str(titleResourceName));
     }
 
     private void addShortcutRow(LinearLayout container, Shortcut shortcut) {
@@ -334,13 +403,16 @@ public final class DrawerEditorFragment extends CustomScreenFragment {
         TextView titleView = SettingsUi.titleText(context);
         titleView.setText(title);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1f);
-        titleParams.setMarginStart(Theme.dpToPx(context, 16f));
+        if (drawableRes != 0) {
+            titleParams.setMarginStart(Theme.dpToPx(context, 16f));
+        }
         titleParams.setMarginEnd(Theme.dpToPx(context, 14f));
         root.addView(titleView, titleParams);
 
         SettingsUi.SwitchControl control = new SettingsUi.SwitchControl(context);
         control.setInteractive(true);
         control.setChecked(checked, false);
+        control.setContentDescription(title);
         control.setOnCheckedChangeListener(listener);
         root.addView(
                 control,

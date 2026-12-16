@@ -3,12 +3,17 @@ package app.morphe.extension.newx.misc;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -20,6 +25,7 @@ import java.util.List;
 
 import app.morphe.extension.crimera.settings.CustomScreenFragment;
 import app.morphe.extension.crimera.settings.SettingsUi;
+import app.morphe.extension.crimera.sheet.IconView;
 import app.morphe.extension.crimera.ui.ButtonView;
 import app.morphe.extension.crimera.ui.DialogView;
 import app.morphe.extension.newx.settings.NewXSettingsActivity;
@@ -44,6 +50,7 @@ public final class ProfileTabsEditorFragment extends CustomScreenFragment {
     private ButtonView restartButton;
     private boolean dropHandled;
     private boolean hasPendingChanges;
+    private boolean needsRebuild;
     @Nullable private Row draggingRow;
     private float dragViewportY;
     private final Runnable dragScrollRunnable = new Runnable() {
@@ -84,18 +91,37 @@ public final class ProfileTabsEditorFragment extends CustomScreenFragment {
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        needsRebuild = true;
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         Activity activity = getActivity();
         if (activity instanceof NewXSettingsActivity settingsActivity) {
             settingsActivity.setPageTitle(StringRef.str("piko_newx_profile_tabs_editor_title"));
         }
-        rebuildRows();
+        if (needsRebuild) {
+            rebuildRows();
+        }
+    }
+
+    @Override
+    public void onDestroyView() {
+        stopDragScrolling();
+        rowsContainer = null;
+        scrollView = null;
+        restartButton = null;
+        rows.clear();
+        super.onDestroyView();
     }
 
     private void rebuildRows() {
         DropIndicatorLayout container = rowsContainer;
         if (container == null) return;
+        needsRebuild = false;
 
         container.removeAllViews();
         rows.clear();
@@ -116,6 +142,7 @@ public final class ProfileTabsEditorFragment extends CustomScreenFragment {
             rows.add(row);
             container.addView(row.root, new LinearLayout.LayoutParams(-1, -2));
         }
+        refreshReorderButtons();
     }
 
     /**
@@ -154,8 +181,13 @@ public final class ProfileTabsEditorFragment extends CustomScreenFragment {
         row.handle.setOnLongClickListener(dragListener);
         View.OnTouchListener touchRecorder = (view, event) -> {
             if (event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
-                row.dragTouchX = view.getLeft() + Math.round(event.getX());
-                row.dragTouchY = view.getTop() + Math.round(event.getY());
+                if (view == row.root) {
+                    row.dragTouchX = Math.round(event.getX());
+                    row.dragTouchY = Math.round(event.getY());
+                } else {
+                    row.dragTouchX = view.getLeft() + Math.round(event.getX());
+                    row.dragTouchY = view.getTop() + Math.round(event.getY());
+                }
             }
             return false;
         };
@@ -172,21 +204,105 @@ public final class ProfileTabsEditorFragment extends CustomScreenFragment {
         row.titleView.setOnTouchListener(touchRecorder);
         row.titleView.setOnLongClickListener(dragListener);
 
-        SettingsUi.SwitchRow shown = SettingsUi.switchRow(
+        LinearLayout controls = new LinearLayout(context);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        row.moveUpButton = buildReorderIconButton(
                 context,
-                "",
-                null,
-                !ProfileTabsConfig.shared().isHidden(tabId)
+                IconView.IconType.CHEVRON_UP,
+                StringRef.str("piko_newx_profile_tabs_editor_move_up"),
+                ignored -> moveRowBy(row, -1)
         );
+        row.moveDownButton = buildReorderIconButton(
+                context,
+                IconView.IconType.CHEVRON_DOWN,
+                StringRef.str("piko_newx_profile_tabs_editor_move_down"),
+                ignored -> moveRowBy(row, 1)
+        );
+        controls.addView(row.moveUpButton);
+        controls.addView(row.moveDownButton);
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(-2, -2);
+        controlsParams.setMarginEnd(Theme.dpToPx(context, 4f));
+        root.addView(controls, controlsParams);
+
+        SettingsUi.SwitchControl shown = new SettingsUi.SwitchControl(context);
+        shown.setInteractive(true);
+        shown.setChecked(!ProfileTabsConfig.shared().isHidden(tabId), false);
+        shown.setContentDescription(tabTitle(context, tabId));
         shown.setOnCheckedChangeListener(checked -> {
             ProfileTabsConfig.shared().setHidden(tabId, !checked);
             markChanged();
         });
+        root.setOnClickListener(ignored -> shown.toggle(true));
         row.shown = shown;
-        root.addView(row.shown, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(
+                shown,
+                new LinearLayout.LayoutParams(
+                        Theme.dpToPx(context, 52f),
+                        Theme.dpToPx(context, 32f)
+                )
+        );
 
         SettingsUi.applyRippleBackground(root);
         return row;
+    }
+
+    private View buildReorderIconButton(
+            Context context,
+            IconView.IconType iconType,
+            CharSequence contentDescription,
+            View.OnClickListener listener
+    ) {
+        FrameLayout container = new FrameLayout(context);
+        int buttonSize = Theme.dpToPx(context, 36f);
+        container.setLayoutParams(new LinearLayout.LayoutParams(buttonSize, buttonSize));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.BLACK);
+        container.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(Theme.rippleColor(context)),
+                null,
+                mask
+        ));
+        container.setContentDescription(contentDescription);
+        container.setClickable(true);
+        container.setFocusable(true);
+        container.setOnClickListener(listener);
+
+        IconView icon = new IconView(context, iconType, Theme.secondaryText(context));
+        int iconSize = Theme.dpToPx(context, 18f);
+        FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(iconSize, iconSize);
+        iconParams.gravity = Gravity.CENTER;
+        container.addView(icon, iconParams);
+        return container;
+    }
+
+    private void refreshReorderButtons() {
+        int count = rows.size();
+        for (int index = 0; index < count; index++) {
+            Row row = rows.get(index);
+            if (row.moveUpButton != null) {
+                boolean canMoveUp = index > 0;
+                row.moveUpButton.setEnabled(canMoveUp);
+                row.moveUpButton.setAlpha(canMoveUp ? 1f : 0.3f);
+            }
+            if (row.moveDownButton != null) {
+                boolean canMoveDown = index < count - 1;
+                row.moveDownButton.setEnabled(canMoveDown);
+                row.moveDownButton.setAlpha(canMoveDown ? 1f : 0.3f);
+            }
+        }
+    }
+
+    private void moveRowBy(Row row, int delta) {
+        int currentIndex = rows.indexOf(row);
+        int targetIndex = currentIndex + delta;
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= rows.size()) return;
+        rows.remove(currentIndex);
+        rows.add(targetIndex, row);
+        markChanged();
+        persistOrder();
+        rebuildRows();
     }
 
     private static CharSequence tabTitle(Context context, String tabId) {
@@ -441,7 +557,9 @@ public final class ProfileTabsEditorFragment extends CustomScreenFragment {
         LinearLayout root;
         TextView handle;
         TextView titleView;
-        SettingsUi.SwitchRow shown;
+        SettingsUi.SwitchControl shown;
+        @Nullable View moveUpButton;
+        @Nullable View moveDownButton;
         int dragTouchX = -1;
         int dragTouchY = -1;
 

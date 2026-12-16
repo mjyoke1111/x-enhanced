@@ -16,12 +16,16 @@ import app.crimera.patches.common.scopedMatchAllOrNull
 import app.crimera.patches.common.valueReachesRegister
 import app.crimera.patches.newx.misc.inlineactions.provesParameterValue
 import app.crimera.patches.newx.settings.Categories
+import app.crimera.patches.newx.settings.newXSingleChoice
+import app.crimera.patches.newx.settings.newXTextInput
 import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.NATIVE_TEXT_SELECTION_MENU_DESCRIPTOR
 import app.crimera.patches.newx.utils.unsupportedOnMount
+import app.crimera.patches.settings.InputKind
 import app.crimera.patches.settings.SettingReadRegisterConstraint
 import app.crimera.patches.settings.ToggleSettingDefinition
+import app.crimera.patches.settings.choice
 import app.crimera.patches.settings.injectRead
 import app.crimera.patches.settings.settingStrings
 import app.morphe.patcher.Fingerprint
@@ -69,6 +73,8 @@ private const val ON_POPULATE_MENU_METHOD =
         "$ACTION_MODE_DESCRIPTOR$MENU_DESCRIPTOR)V"
 private const val CLEAR_SELECTION_METHOD =
     "$NATIVE_TEXT_SELECTION_MENU_DESCRIPTOR->clearSelection()V"
+private const val CUSTOM_SEARCH_URL_VALIDATOR_DESCRIPTOR =
+    "Lapp/morphe/extension/newx/misc/NativeTextSelectionMenu\$CustomSearchUrlValidator;"
 
 private object SelectionManagerUpdateToolbarFingerprint : Fingerprint(
     definingClass = COMPOSE_SELECTION_SCOPE,
@@ -483,10 +489,46 @@ val newXNativeTextSelectionMenuPatch =
                 id = "newx.post_actions_media.native_text_selection_menu",
                 category = Categories.POST_ACTIONS_MEDIA,
                 strings = settingStrings("piko_newx_native_text_selection_menu"),
-                order = 120,
+                order = 125,
                 defaultValue = false,
                 rebootApp = true,
             )
+
+        newXSingleChoice(
+            id = "newx.post_actions_media.text_selection_search_engine",
+            category = Categories.POST_ACTIONS_MEDIA,
+            strings = settingStrings("piko_newx_text_selection_search_engine"),
+            order = 127,
+            defaultValue = "system",
+            options =
+                listOf(
+                    choice("system", "piko_newx_text_selection_search_system"),
+                    choice("google", "piko_newx_text_selection_search_google"),
+                    choice("duckduckgo", "piko_newx_text_selection_search_duckduckgo"),
+                    choice("perplexity", "piko_newx_text_selection_search_perplexity"),
+                    choice("kagi", "piko_newx_text_selection_search_kagi"),
+                    choice("x_search", "piko_newx_text_selection_search_x"),
+                    choice("custom", "piko_newx_text_selection_search_custom"),
+                ),
+        )
+
+        newXToggle(
+            id = "newx.post_actions_media.text_selection_translate",
+            category = Categories.POST_ACTIONS_MEDIA,
+            strings = settingStrings("piko_newx_text_selection_translate"),
+            order = 128,
+            defaultValue = true,
+        )
+
+        newXTextInput(
+            id = "newx.post_actions_media.text_selection_search_custom_url",
+            category = Categories.POST_ACTIONS_MEDIA,
+            strings = settingStrings("piko_newx_text_selection_search_custom_url"),
+            order = 130,
+            defaultValue = "",
+            inputKind = InputKind.TEXT,
+            validatorClassDescriptor = CUSTOM_SEARCH_URL_VALIDATOR_DESCRIPTOR,
+        )
 
         execute {
             val selectionToolbarMatch =

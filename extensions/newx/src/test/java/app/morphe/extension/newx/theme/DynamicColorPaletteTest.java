@@ -3,6 +3,7 @@ package app.morphe.extension.newx.theme;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -56,6 +57,50 @@ public final class DynamicColorPaletteTest {
         assertEquals("material", DynamicColorPalette.normalizeThemeStyle("material"));
         assertEquals("contrast", DynamicColorPalette.normalizeThemeStyle("contrast"));
         assertEquals("dim", DynamicColorPalette.normalizeThemeStyle("dim"));
+        assertEquals("amoled_black", DynamicColorPalette.normalizeThemeStyle("amoled_black"));
+    }
+
+    @Test
+    public void amoledBlackChromeIsPureBlack() {
+        assertEquals(BLACK_SURFACE, DynamicColorPalette.resolveXdsChromeBackground(
+                TwitterTheme.LIGHTS_OUT,
+                "amoled_black",
+                ORIGINAL_SURFACE
+        ));
+        assertEquals(BLACK_SURFACE, DynamicColorPalette.resolveXdsChromeBackground(
+                TwitterTheme.DIM,
+                "amoled_black",
+                ORIGINAL_SURFACE
+        ));
+    }
+
+    @Test
+    public void customAccentPresetsResolveExpectedColors() {
+        assertEquals(0, DynamicColorPalette.customAccentArgbFor("default"));
+        assertEquals(0, DynamicColorPalette.customAccentArgbFor("unknown"));
+        assertEquals(0, DynamicColorPalette.customAccentArgbFor(null));
+        assertEquals(0xFF1D9BF0, DynamicColorPalette.customAccentArgbFor("twitter_blue"));
+        assertEquals(0xFF00BA7C, DynamicColorPalette.customAccentArgbFor("emerald"));
+        assertEquals(0xFFFFAD1F, DynamicColorPalette.customAccentArgbFor("amber"));
+        assertEquals(0xFFF91880, DynamicColorPalette.customAccentArgbFor("crimson"));
+        assertEquals(0xFF7856FF, DynamicColorPalette.customAccentArgbFor("violet"));
+        assertEquals(0xFFF45D22, DynamicColorPalette.customAccentArgbFor("orange"));
+    }
+
+    @Test
+    public void customAccentToneRampPreservesBaseAndMonotonicLuminance() {
+        int base = 0xFF1D9BF0;
+        assertEquals(base, DynamicColorPalette.customAccentToneArgb(base, 6));
+        int lightest = DynamicColorPalette.customAccentToneArgb(base, 0);
+        int darkest = DynamicColorPalette.customAccentToneArgb(base, 12);
+        assertEquals(0xFF000000, lightest & 0xFF000000);
+        assertEquals(0xFF000000, darkest & 0xFF000000);
+        assertTrue(((lightest >> 16) & 0xFF) > ((base >> 16) & 0xFF));
+        assertTrue(((darkest >> 16) & 0xFF) < ((base >> 16) & 0xFF));
+        assertThrows(IllegalArgumentException.class,
+                () -> DynamicColorPalette.customAccentToneArgb(base, -1));
+        assertThrows(IllegalArgumentException.class,
+                () -> DynamicColorPalette.customAccentToneArgb(base, 13));
     }
 
     @Test

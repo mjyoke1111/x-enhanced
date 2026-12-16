@@ -6,11 +6,15 @@ import app.crimera.patches.newx.misc.drawer.mutableMethod
 import app.crimera.patches.newx.misc.drawer.requireDrawerItemModel
 import app.crimera.patches.newx.misc.drawer.toJavaClassName
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
+import app.crimera.patches.newx.misc.featureflags.featureFlagPatch
+import app.crimera.patches.newx.misc.inlineactions.provesParameterValue
+import app.crimera.patches.newx.misc.inlineactions.provesValueFromInstruction
 import app.crimera.patches.newx.settings.Categories
 import app.crimera.patches.settings.SettingsRegistrationState
 import app.crimera.patches.settings.choice
 import app.crimera.patches.newx.settings.newXCustomScreen
 import app.crimera.patches.newx.settings.newXMultiChoice
+import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.settings.settingStrings
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.NAV_BAR_FILTER_DESCRIPTOR
@@ -18,25 +22,37 @@ import app.crimera.bytecode.RegisterLimit
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
+import app.crimera.patches.common.parameterDescriptors
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.resolveIntegerLiteralOnCurrentPath
 import app.crimera.patches.common.scopedMatchAll
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import app.morphe.patcher.util.smali.toInstruction
 import app.morphe.patcher.resource.ResourceType
 import app.morphe.patcher.resource.resourceId
 import app.morphe.patcher.resource.hasResourceId
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.p0Register
 import app.morphe.patcher.util.registersUsed
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.builder.MethodImplementationBuilder
+import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 
 private const val NAV_BAR_REPLACEMENT_DESCRIPTOR =
     "Lapp/morphe/extension/newx/misc/NavBarReplacement;"
@@ -64,9 +80,30 @@ private const val REGISTER_DESTINATION_ITEM_DESCRIPTOR =
     "$NAV_BAR_CATALOG_DESCRIPTOR->registerDestinationItem($STRING_DESCRIPTOR$STRING_DESCRIPTOR)V"
 private const val CAPTURE_ITEM_CLICK_DESCRIPTOR =
     "$NAV_BAR_REPLACEMENT_DESCRIPTOR->captureItemClick($OBJECT_DESCRIPTOR$FUNCTION0_DESCRIPTOR)V"
+private const val CAPTURE_LANDING_COMPONENT_DESCRIPTOR =
+    "$NAV_BAR_REPLACEMENT_DESCRIPTOR->captureLandingComponent($OBJECT_DESCRIPTOR)V"
+private const val REGISTER_DESTINATION_EVENT_DESCRIPTOR =
+    "$NAV_BAR_REPLACEMENT_DESCRIPTOR->registerDestinationEvent($STRING_DESCRIPTOR$OBJECT_DESCRIPTOR)V"
+private const val DISPATCH_LANDING_EVENT_NAME = "dispatchLandingEvent"
+private const val LANDING_SCOPE = "Lcom/x/main/landing/"
+private const val LANDING_API_SCOPE = "Lcom/x/main/api/landing/"
+private const val INTRINSICS_ARE_EQUAL_DESCRIPTOR =
+    "Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z"
+private const val APPLY_FEATURE_FLAG_OVERRIDES_DESCRIPTOR =
+    "$NAV_BAR_REPLACEMENT_DESCRIPTOR->applyFeatureFlagOverrides()V"
 private const val TAB_DATA_FILTER_DESCRIPTOR =
     "$NAV_BAR_FILTER_DESCRIPTOR->filter(Ljava/util/Map;)Ljava/util/Map;"
 private const val MAP_DESCRIPTOR = "Ljava/util/Map;"
+
+private val CORE_LANDING_DESTINATION_IDS = setOf("PROFILE", "LISTS", "COMMUNITIES")
+private val BOOKMARKS_OR_HISTORY_IDS = setOf("BOOKMARKS", "HISTORY")
+
+internal data class ResolvedLandingEventDispatch(
+    val componentClass: String,
+    val dispatchMethod: MethodReference,
+    val eventParameterType: String,
+    val destinationEventFields: Map<String, FieldReference>,
+)
 
 private data class NavBarDestinationSpec(
     val id: String,
@@ -117,7 +154,7 @@ val customizeNewXNavBarPatch =
         unsupportedOnMount()
         compatibleWith(COMPATIBILITY_NEW_X)
         category("NewX patches")
-        dependsOn(newXExtensionPatch)
+        dependsOn(newXExtensionPatch, featureFlagPatch)
 
         newXCustomScreen(
             id = "newx.navigation.editor",
@@ -136,6 +173,24 @@ val customizeNewXNavBarPatch =
             defaultValue = emptySet(),
             visible = false,
             options = NAV_BAR_NATIVE_TAB_OPTIONS.map { (name, labelResourceName) -> choice(name, labelResourceName) },
+        )
+
+        newXToggle(
+            id = "newx.navigation.glass_bottom_nav",
+            category = Categories.NAVIGATION,
+            strings = settingStrings("piko_newx_glass_bottom_nav"),
+            order = 115,
+            defaultValue = false,
+            rebootApp = true,
+        )
+
+        newXToggle(
+            id = "newx.navigation.persistent_bottom_nav_dm",
+            category = Categories.NAVIGATION,
+            strings = settingStrings("piko_newx_persistent_bottom_nav_dm"),
+            order = 120,
+            defaultValue = false,
+            rebootApp = true,
         )
 
         execute {
@@ -165,7 +220,22 @@ val customizeNewXNavBarPatch =
             val iconFields = destinations.map { it.iconField } + contentTarget.tabIconFields.values
             val iconDrawables = resolveIconDrawables(iconFields)
 
-            injectSettingsRegistrations(destinations, contentTarget.tabIconFields, iconDrawables)
+            val landingClasses = buildList {
+                classDefForEach { if (it.type.startsWith(LANDING_SCOPE)) add(it) }
+            }
+            val landingDispatch =
+                resolveLandingEventDispatch(
+                    landingClasses = landingClasses,
+                    destinationItemTypes = destinations.associate { it.spec.id to it.itemType },
+                )
+            installColdStartLandingDispatch(landingDispatch)
+
+            injectSettingsRegistrations(
+                destinations,
+                landingDispatch.destinationEventFields,
+                contentTarget.tabIconFields,
+                iconDrawables,
+            )
             injectItemClickCapture(itemModel)
 
             val tabDataConstructor = resolveTabDataValueConstructor(tabData.tabDataValueType)
@@ -369,12 +439,14 @@ private fun injectItemClickCapture(model: DrawerItemModel) {
 
 private fun injectSettingsRegistrations(
     destinations: List<ResolvedNavBarDestination>,
+    destinationEventFields: Map<String, FieldReference>,
     tabIconFields: Map<String, FieldReference>,
     iconDrawables: Map<String, Int>,
 ) {
     val registerDestination = methodReference(REGISTER_DESTINATION_DESCRIPTOR)
     val registerTab = methodReference(REGISTER_TAB_DESCRIPTOR)
     val registerDestinationItem = methodReference(REGISTER_DESTINATION_ITEM_DESCRIPTOR)
+    val registerDestinationEvent = methodReference(REGISTER_DESTINATION_EVENT_DESCRIPTOR)
     SettingsRegistrationState.inject {
         destinations.forEach { destination ->
             constString(0, destination.spec.id)
@@ -385,6 +457,11 @@ private fun injectSettingsRegistrations(
             constString(0, destination.spec.id)
             constString(1, destination.itemType.toJavaClassName())
             invokeStatic(registerDestinationItem, 0, 1)
+            destinationEventFields[destination.spec.id]?.let { eventField ->
+                constString(0, destination.spec.id)
+                sget(1, eventField)
+                invokeStatic(registerDestinationEvent, 0, 1)
+            }
         }
         NAV_BAR_NATIVE_TAB_OPTIONS.forEach { (name, labelResourceName) ->
             constString(0, name)
@@ -392,6 +469,325 @@ private fun injectSettingsRegistrations(
             constString(2, labelResourceName)
             invokeStatic(registerTab, 0, 1, 2)
         }
+        invokeStatic(methodReference(APPLY_FEATURE_FLAG_OVERRIDES_DESCRIPTOR))
+    }
+}
+
+/**
+ * Resolves the main landing component's drawer-event dispatch method (which takes the sealed
+ * landing event hierarchy and dispatches singleton drawer item destinations) so replaced nav bar
+ * tabs can navigate immediately on cold start before the drawer is ever opened.
+ */
+internal fun resolveLandingEventDispatch(
+    landingClasses: List<ClassDef>,
+    destinationItemTypes: Map<String, String>,
+): ResolvedLandingEventDispatch {
+    val requiredCoreIds =
+        CORE_LANDING_DESTINATION_IDS.filter { it in destinationItemTypes }
+    val bookmarksOrHistoryIds =
+        BOOKMARKS_OR_HISTORY_IDS.filter { it in destinationItemTypes }
+    if (requiredCoreIds.isEmpty() && bookmarksOrHistoryIds.isEmpty()) {
+        throw PatchException("NewX landing event dispatch has no core navigation destinations to match")
+    }
+
+    val candidates = mutableListOf<ResolvedLandingEventDispatch>()
+    landingClasses.forEach { classDef ->
+        if (!classDef.type.startsWith(LANDING_SCOPE) ||
+            AccessFlags.INTERFACE.isSet(classDef.accessFlags) ||
+            AccessFlags.ABSTRACT.isSet(classDef.accessFlags)
+        ) {
+            return@forEach
+        }
+        classDef.methods.forEach { method ->
+            if (method.implementation == null ||
+                method.name == "<init>" ||
+                AccessFlags.STATIC.isSet(method.accessFlags) ||
+                AccessFlags.PRIVATE.isSet(method.accessFlags) ||
+                method.returnType != "V" ||
+                method.parameterTypes.size != 1
+            ) {
+                return@forEach
+            }
+            val eventParamType = method.parameterTypes[0].toString()
+            if (!eventParamType.startsWith(LANDING_API_SCOPE)) return@forEach
+
+            val singletonsByType = extractLandingEventSingletons(method)
+            if (singletonsByType.isEmpty()) return@forEach
+
+            val matchedDestinations = linkedMapOf<String, FieldReference>()
+            destinationItemTypes.forEach { (destinationId, itemType) ->
+                singletonsByType[itemType]?.let { field ->
+                    matchedDestinations[destinationId] = field
+                }
+            }
+
+            val hasAllCore = requiredCoreIds.all { it in matchedDestinations }
+            val hasBookmarksOrHistory =
+                bookmarksOrHistoryIds.isEmpty() || bookmarksOrHistoryIds.any { it in matchedDestinations }
+            if (!hasAllCore || !hasBookmarksOrHistory) return@forEach
+
+            candidates +=
+                ResolvedLandingEventDispatch(
+                    componentClass = classDef.type,
+                    dispatchMethod =
+                        ImmutableMethodReference(
+                            classDef.type,
+                            method.name,
+                            listOf(eventParamType),
+                            "V",
+                        ),
+                    eventParameterType = eventParamType,
+                    destinationEventFields = matchedDestinations,
+                )
+        }
+    }
+
+    return requireExactlyOne("NewX landing drawer event dispatcher", candidates) {
+        it.dispatchMethod.toString()
+    }
+}
+
+/**
+ * Extracts static singleton fields (`X->f:X`) compared against the single event parameter of a
+ * landing event dispatcher via `Intrinsics.areEqual` or reference equality (`if-eq`/`if-ne`).
+ */
+internal fun extractLandingEventSingletons(method: Method): Map<String, FieldReference> {
+    val implementation = method.implementation ?: return emptyMap()
+    if (AccessFlags.STATIC.isSet(method.accessFlags) || method.parameterTypes.size != 1) {
+        return emptyMap()
+    }
+    val code = implementation.instructions.toList()
+    val paramWidth = if (method.parameterTypes[0].toString() in setOf("J", "D")) 2 else 1
+    val eventParamRegister = implementation.registerCount - paramWidth
+    val fieldsByType = linkedMapOf<String, MutableSet<FieldReference>>()
+
+    code.forEachIndexed { index, instruction ->
+        val singletonRegister: Int =
+            when (instruction.opcode) {
+                Opcode.INVOKE_STATIC -> {
+                    val ref = instruction.getReference<MethodReference>() ?: return@forEachIndexed
+                    if (ref.toSmaliDescriptor() != INTRINSICS_ARE_EQUAL_DESCRIPTOR) return@forEachIndexed
+                    val operands = instruction.registersUsed
+                    if (operands.size != 2) return@forEachIndexed
+                    val (op0, op1) = operands
+                    val aIsParam = method.provesParameterValue(index, op0, eventParamRegister)
+                    val bIsParam = method.provesParameterValue(index, op1, eventParamRegister)
+                    when {
+                        aIsParam && !bIsParam -> op1
+                        bIsParam && !aIsParam -> op0
+                        else -> return@forEachIndexed
+                    }
+                }
+                Opcode.IF_EQ, Opcode.IF_NE -> {
+                    val cmp = instruction as TwoRegisterInstruction
+                    val aIsParam = method.provesParameterValue(index, cmp.registerA, eventParamRegister)
+                    val bIsParam = method.provesParameterValue(index, cmp.registerB, eventParamRegister)
+                    when {
+                        aIsParam && !bIsParam -> cmp.registerB
+                        bIsParam && !aIsParam -> cmp.registerA
+                        else -> return@forEachIndexed
+                    }
+                }
+                else -> return@forEachIndexed
+            }
+
+        val writerFields = mutableListOf<FieldReference>()
+        for (previous in code.indices) {
+            val candidate = code[previous]
+            if (candidate.opcode == Opcode.SGET_OBJECT &&
+                method.provesValueFromInstruction(
+                    previous,
+                    (candidate as OneRegisterInstruction).registerA,
+                    index,
+                    singletonRegister,
+                )
+            ) {
+                candidate.getReference<FieldReference>()?.let { writerFields += it }
+            }
+        }
+        if (writerFields.size != 1) return@forEachIndexed
+        for (field in writerFields) {
+            if (field.definingClass == field.type) {
+                fieldsByType.getOrPut(field.type) { linkedSetOf() } += field
+            }
+        }
+    }
+
+    val resolved = linkedMapOf<String, FieldReference>()
+    fieldsByType.forEach { (type, fields) ->
+        val unique = fields.distinctBy(FieldReference::toString)
+        if (unique.size != 1) return@forEach
+        for (field in unique) {
+            resolved[type] = field
+        }
+    }
+    return resolved
+}
+
+private fun installColdStartLandingDispatch(dispatch: ResolvedLandingEventDispatch) {
+    val componentClass = mutableClassDefBy(dispatch.componentClass)
+    ensurePublicClass(componentClass)
+    ensurePublicClass(mutableClassDefBy(dispatch.eventParameterType))
+    val dispatchMethod =
+        requireExactlyOne(
+            "NewX landing event dispatch method ${dispatch.dispatchMethod}",
+            componentClass.methods.filter { method ->
+                method.name == dispatch.dispatchMethod.name &&
+                    method.parameterDescriptors() == listOf(dispatch.eventParameterType) &&
+                    method.returnType == "V"
+            },
+        )
+    ensurePublicMethod(dispatchMethod)
+    dispatch.destinationEventFields.values
+        .distinctBy(FieldReference::toString)
+        .forEach { field ->
+            val owner = mutableClassDefBy(field.definingClass)
+            ensurePublicClass(owner)
+            ensurePublicField(owner, field)
+        }
+
+    hookLandingComponentCapture(componentClass)
+    patchDispatchLandingEventBridge(
+        mutableClassDefBy(NAV_BAR_REPLACEMENT_DESCRIPTOR),
+        dispatch,
+    )
+}
+
+/**
+ * Captures the landing component immediately after `super.<init>()` in every primary constructor
+ * so the instance is initialized, its receiver register is provably live, and it is stored as a
+ * weak reference before the drawer is ever opened.
+ */
+internal fun hookLandingComponentCapture(componentClass: MutableClass) {
+    val superclass =
+        componentClass.superclass
+            ?: throw PatchException("NewX landing component ${componentClass.type} has no superclass")
+    var hookedConstructors = 0
+    componentClass.methods.forEach { method ->
+        if (method.name != "<init>" || method.implementation == null) return@forEach
+        val code = method.instructions.toList()
+        val superCalls =
+            code.indices.filter { index ->
+                val instruction = code[index]
+                if (instruction.opcode != Opcode.INVOKE_DIRECT &&
+                    instruction.opcode != Opcode.INVOKE_DIRECT_RANGE
+                ) {
+                    return@filter false
+                }
+                val ref = instruction.getReference<MethodReference>() ?: return@filter false
+                if (ref.name != "<init>" || ref.definingClass != superclass) return@filter false
+                val receiver = instruction.registersUsed.firstOrNull() ?: return@filter false
+                method.provesParameterValue(index, receiver, method.p0Register)
+            }
+        if (superCalls.isEmpty()) return@forEach
+        val superCallIndex =
+            requireExactlyOne("NewX landing component super.<init>() in $method", superCalls)
+        val receiver =
+            code[superCallIndex].registersUsed.firstOrNull()
+                ?: throw PatchException("NewX landing component super.<init>() has no receiver in $method")
+        method.insertHook(
+            index = superCallIndex + 1,
+            excludedRegisters = listOf(receiver),
+            relocateBranchTargets = true,
+        ) {
+            invokeStatic(methodReference(CAPTURE_LANDING_COMPONENT_DESCRIPTOR), receiver)
+        }
+        hookedConstructors++
+    }
+    if (hookedConstructors == 0) {
+        throw PatchException("NewX landing component ${componentClass.type} has no primary constructor")
+    }
+}
+
+/**
+ * Replaces `NavBarReplacement.dispatchLandingEvent(Object, Object)` with direct casts and a
+ * virtual invoke to the resolved landing component's event dispatcher.
+ */
+internal fun patchDispatchLandingEventBridge(
+    replacementClass: MutableClass,
+    dispatch: ResolvedLandingEventDispatch,
+) {
+    val placeholder =
+        requireExactlyOne(
+            "NewX NavBarReplacement.$DISPATCH_LANDING_EVENT_NAME placeholder",
+            replacementClass.methods.filter { method ->
+                method.name == DISPATCH_LANDING_EVENT_NAME &&
+                    method.parameterDescriptors() == listOf(OBJECT_DESCRIPTOR, OBJECT_DESCRIPTOR) &&
+                    method.returnType == "V"
+            },
+        )
+    val implementation =
+        MethodImplementationBuilder(4).apply {
+            addInstruction("return-void".toInstruction())
+        }.methodImplementation
+    val bridge =
+        MutableMethod(
+            ImmutableMethod(
+                replacementClass.type,
+                DISPATCH_LANDING_EVENT_NAME,
+                listOf(
+                    ImmutableMethodParameter(OBJECT_DESCRIPTOR, emptySet(), null),
+                    ImmutableMethodParameter(OBJECT_DESCRIPTOR, emptySet(), null),
+                ),
+                "V",
+                AccessFlags.PRIVATE.value or AccessFlags.STATIC.value,
+                emptySet(),
+                emptySet(),
+                implementation,
+            ),
+        )
+    val bridgeImpl =
+        bridge.implementation
+            ?: throw PatchException("NewX NavBarReplacement.$DISPATCH_LANDING_EVENT_NAME bridge has no implementation")
+    bridgeImpl.removeInstruction(bridgeImpl.instructions.lastIndex)
+
+    val componentParam = bridge.p0Register
+    val eventParam = bridge.p0Register + 1
+    bridge.insertHook(index = 0, relocateBranchTargets = false) {
+        ifEqz(componentParam, Target.Local("done"))
+        ifEqz(eventParam, Target.Local("done"))
+        move(0, componentParam, OBJECT_DESCRIPTOR)
+        checkCast(0, dispatch.componentClass)
+        move(1, eventParam, OBJECT_DESCRIPTOR)
+        checkCast(1, dispatch.eventParameterType)
+        invokeVirtual(dispatch.dispatchMethod, 0, 1)
+        label("done")
+        returnVoid()
+    }
+
+    replacementClass.methods.remove(placeholder)
+    replacementClass.methods.add(bridge)
+}
+
+private fun ensurePublicClass(classDef: MutableClass) {
+    if (!AccessFlags.PUBLIC.isSet(classDef.accessFlags)) {
+        classDef.accessFlags =
+            (classDef.accessFlags and AccessFlags.PRIVATE.value.inv() and AccessFlags.PROTECTED.value.inv()) or
+                AccessFlags.PUBLIC.value
+    }
+}
+
+private fun ensurePublicMethod(method: MutableMethod) {
+    if (AccessFlags.PRIVATE.isSet(method.accessFlags)) {
+        throw PatchException("Cannot expose private method as virtual: $method")
+    }
+    if (!AccessFlags.PUBLIC.isSet(method.accessFlags)) {
+        method.accessFlags =
+            (method.accessFlags and AccessFlags.PRIVATE.value.inv() and AccessFlags.PROTECTED.value.inv()) or
+                AccessFlags.PUBLIC.value
+    }
+}
+
+private fun ensurePublicField(owner: MutableClass, fieldRef: FieldReference) {
+    val field =
+        requireExactlyOne(
+            "NewX field declaration $fieldRef",
+            owner.fields.filter { it.toString() == fieldRef.toString() },
+        )
+    if (!AccessFlags.PUBLIC.isSet(field.accessFlags)) {
+        field.accessFlags =
+            (field.accessFlags and AccessFlags.PRIVATE.value.inv() and AccessFlags.PROTECTED.value.inv()) or
+                AccessFlags.PUBLIC.value
     }
 }
 

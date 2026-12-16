@@ -19,6 +19,7 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.p0Register
+import com.android.tools.smali.dexlib2.AccessFlags
 
 private const val HOME_STATE_SCOPE = "Lcom/x/home/"
 private const val HOME_TABBED_SCOPE = "Lcom/x/home/tabbed/"
@@ -66,17 +67,21 @@ private object NewXHomeNavUpsellComposableFingerprint : Fingerprint(
     classFingerprint = NewXHomeTabbedScaffoldClassFingerprint,
     returnType = "V",
     custom = { method, _ ->
-        val parameters = method.parameterDescriptors()
-        parameters.hasComposeShape(
-            required =
-                listOf(
-                    "Landroidx/compose/ui/Modifier;",
-                    "Landroidx/compose/runtime/Composer;",
-                ),
-            last = "I",
-            objectFirst = true,
-        ) &&
-            homeNavStateParameterIndex(parameters) != null
+        if (!AccessFlags.STATIC.isSet(method.accessFlags)) {
+            false
+        } else {
+            val parameters = method.parameterDescriptors()
+            parameters.hasComposeShape(
+                required =
+                    listOf(
+                        "Landroidx/compose/ui/Modifier;",
+                        "Landroidx/compose/runtime/Composer;",
+                    ),
+                last = "I",
+                objectFirst = true,
+            ) &&
+                homeNavStateParameterIndex(parameters) != null
+        }
     },
 )
 

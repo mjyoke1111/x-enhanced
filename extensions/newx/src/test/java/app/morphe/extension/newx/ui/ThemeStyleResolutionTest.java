@@ -5,17 +5,18 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 /**
- * Guards the theme chooser resolution. Unregistered (patch absent), legacy AMOLED, and unknown
- * values resolve to high contrast so extension-owned screens keep the previous pure-black dark
- * surfaces instead of falling back to the dim family.
+ * Guards the theme chooser resolution. Unregistered (patch absent) resolves to default so
+ * Material You isn't forced when DynamicColorPatch is excluded; legacy AMOLED and unknown stored
+ * values resolve to high contrast.
  */
 public final class ThemeStyleResolutionTest {
     @Test
-    public void unregisteredThemeFallsBackToHighContrast() {
-        assertEquals("contrast", Theme.resolveThemeStyle(false, "contrast"));
-        assertEquals("contrast", Theme.resolveThemeStyle(false, "material"));
-        assertEquals("contrast", Theme.resolveThemeStyle(false, "dim"));
-        assertEquals("contrast", Theme.resolveThemeStyle(false, "unexpected"));
+    public void unregisteredThemeFallsBackToDefault() {
+        assertEquals("default", Theme.resolveThemeStyle(false, "contrast"));
+        assertEquals("default", Theme.resolveThemeStyle(false, "material"));
+        assertEquals("default", Theme.resolveThemeStyle(false, "dim"));
+        assertEquals("default", Theme.resolveThemeStyle(false, "amoled_black"));
+        assertEquals("default", Theme.resolveThemeStyle(false, "unexpected"));
     }
 
     @Test
@@ -24,6 +25,7 @@ public final class ThemeStyleResolutionTest {
         assertEquals("contrast", Theme.resolveThemeStyle(true, "contrast"));
         assertEquals("material", Theme.resolveThemeStyle(true, "material"));
         assertEquals("dim", Theme.resolveThemeStyle(true, "dim"));
+        assertEquals("amoled_black", Theme.resolveThemeStyle(true, "amoled_black"));
     }
 
     @Test

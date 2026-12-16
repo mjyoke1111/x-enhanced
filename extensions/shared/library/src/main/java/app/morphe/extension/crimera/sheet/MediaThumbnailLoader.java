@@ -17,6 +17,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.ConcurrentModificationException;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -131,6 +138,46 @@ public final class MediaThumbnailLoader {
         );
     }
 
+    /** Evicts all bitmaps held in the extension's in-memory thumbnail LRU cache. */
+    public static void clearMemoryCache() {
+        try {
+            CACHE.evictAll();
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    /**
+     * Copies Coil's strong and weak memory cache key collections into an independent list for safe
+     * iteration on background threads. Retries if the backing map mutates concurrently.
+     */
+    public static List<Object> snapshotCacheKeys(
+            Collection<?> strongKeys,
+            Collection<?> weakKeys
+    ) {
+        Set<Object> merged = new LinkedHashSet<>();
+        copyCacheKeysSafely(strongKeys, merged);
+        copyCacheKeysSafely(weakKeys, merged);
+        return new ArrayList<>(merged);
+    }
+
+    private static void copyCacheKeysSafely(Collection<?> source, Set<Object> target) {
+        if (source == null) return;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            List<Object> batch = new ArrayList<>();
+            try {
+                for (Object key : source) {
+                    if (key != null) batch.add(key);
+                }
+                target.addAll(batch);
+                return;
+            } catch (ConcurrentModificationException | NoSuchElementException ignored) {
+                // Backing map mutated while iterating; retry on a fresh iterator.
+            } catch (RuntimeException ignored) {
+                return;
+            }
+        }
+    }
+
     private MediaThumbnailLoader() {
     }
 
@@ -228,8 +275,7 @@ public final class MediaThumbnailLoader {
             // 4. Fetch from network and save to disk cache
             boolean transientFailure = false;
             if (bitmap == null) {
-                String fetchUrl = cacheUrl != null ? cacheUrl : networkUrl;
-                Fetch fetch = fetchAndCache(context, fetchUrl, networkUrl, resolvedTarget, requestId);
+                Fetch fetch = fetchAndCache(context, networkUrl, networkUrl, resolvedTarget, requestId);
                 bitmap = fetch.bitmap;
                 transientFailure = fetch.transientError;
                 if (bitmap != null) {
@@ -238,7 +284,6 @@ public final class MediaThumbnailLoader {
             }
 
             if (bitmap == null) {
-                NETWORK_FAILED.incrementAndGet();
                 SheetTheme.log(() -> LOG_PREFIX +
                         "request #" + requestId + " failed; no thumbnail available");
                 boolean retryable = transientFailure;
@@ -360,7 +405,7 @@ public final class MediaThumbnailLoader {
             int targetSizePx,
             int requestId
     ) {
-        if (context == null || !SheetUtils.isHttpUrl(cacheUrl)) {
+        if (context == null || cacheUrl == null || cacheUrl.isEmpty()) {
             return null;
         }
 
@@ -639,7 +684,12 @@ public final class MediaThumbnailLoader {
         options.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, targetSizePx);
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
         Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, options);
-        return bitmap == null ? null : fitToTarget(bitmap, targetSizePx);
+        if (bitmap == null) return null;
+        Bitmap scaled = fitToTarget(bitmap, targetSizePx);
+        if (scaled != bitmap) {
+            bitmap.recycle();
+        }
+        return scaled;
     }
 
     private static Bitmap fitToTarget(Bitmap bitmap, int targetSizePx) {

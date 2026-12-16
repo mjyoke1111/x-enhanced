@@ -195,7 +195,7 @@ public enum TwitterTheme {
         if (!darkTheme) return STANDARD;
         if (DIM_APPEARANCE.equals(darkModeAppearance)) return DIM;
         if (LIGHTS_OUT_APPEARANCE.equals(darkModeAppearance)) return LIGHTS_OUT;
-        return STANDARD;
+        return LIGHTS_OUT;
     }
 
     public String styleResourceName() {

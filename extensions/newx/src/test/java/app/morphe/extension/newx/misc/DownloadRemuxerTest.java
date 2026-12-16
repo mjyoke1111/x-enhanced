@@ -29,13 +29,17 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.ConcurrentModificationException;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import app.morphe.extension.crimera.downloader.DownloadEngine;
@@ -52,6 +56,9 @@ import app.morphe.extension.crimera.downloader.model.DownloadRequest;
 import app.morphe.extension.crimera.internal.media3.common.C;
 import app.morphe.extension.crimera.internal.media3.common.Format;
 import app.morphe.extension.crimera.internal.media3.common.util.MediaFormatUtil;
+import app.morphe.extension.crimera.sheet.MediaPickerDialog;
+import app.morphe.extension.crimera.sheet.MediaPickerItem;
+import app.morphe.extension.crimera.sheet.MediaThumbnailLoader;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 29, manifest = Config.NONE)
@@ -169,9 +176,95 @@ public final class DownloadRemuxerTest {
         assertEquals(TransferOutcome.Kind.SAVED, transfer.run(null, reservation,
                 request("https://video.twimg.com/ext_tw_video/123/clip.mp4"), 7, null).kind());
 
+        // Cancelling an already-completed or unknown transfer must not leak state or poison reuse.
         transfer.cancel(7);
+        transfer.cancel(999);
+        assertEquals(0, transfer.activeTransferCount());
+        assertEquals(0, download.cancellations);
+
+        // Cancelling during the active HTTP transfer forwards to the underlying runner and cancels.
+        download.onRun = () -> transfer.cancel(8);
+        assertEquals(TransferOutcome.Kind.CANCELLED, transfer.run(null, reservation, gif, 8, null).kind());
         assertEquals(1, download.cancellations);
-        assertEquals(TransferOutcome.Kind.CANCELLED, transfer.run(null, reservation, gif, 7, null).kind());
+        assertEquals(0, transfer.activeTransferCount());
+    }
+
+    @Test
+    public void copyBackTreatsZeroExpectedBytesAsUnknownSize() throws IOException {
+        byte[] original = {1, 2, 3, 4, 5};
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        // Stale SAF COLUMN_SIZE == 0 must not fail with "Copied 5 of 0 bytes".
+        DownloadRemuxer.copyIntoDocument(new ByteArrayInputStream(original), output, 0, () -> false);
+        assertArrayEquals(original, output.toByteArray());
+    }
+
+    @Test
+    public void audioExtractorIdentifiesTargetsAndRejectsVideoOnlyFixture() throws Exception {
+        assertTrue(MediaAudioExtractor.isAudioExtractTarget("clip.m4a", "audio/mp4"));
+        assertTrue(MediaAudioExtractor.isAudioExtractTarget("clip.M4A", null));
+        assertTrue(MediaAudioExtractor.isAudioExtractTarget("clip.bin", "audio/mp4"));
+        assertFalse(MediaAudioExtractor.isAudioExtractTarget("clip.mp4", "video/mp4"));
+        assertFalse(MediaAudioExtractor.isAudioExtractTarget("clip.gif", "image/gif"));
+
+        File videoOnly = fixture("first");
+        assertThrows(MediaAudioExtractor.NoAudioTrackException.class, () ->
+                MediaAudioExtractor.extract(videoOnly, new MediaAudioExtractor.SampleSink() {
+                    @Override public void format(int id, Format format) {}
+                    @Override public void start() {}
+                    @Override public void sample(int id, long timeUs, int flags, ByteBuffer data) {}
+                }, null, () -> false));
+    }
+
+    @Test
+    public void mediaPickerExcludesAnimatedGifsFromStaticImageChecks() {
+        assertFalse(MediaPickerDialog.isImage(pickerItem("image/gif", "gif", "GIF")));
+        assertFalse(MediaPickerDialog.isImage(pickerItem("video/mp4", "mp4", "GIF")));
+        assertFalse(MediaPickerDialog.isImage(pickerItem("video/mp4", "mp4", "Video")));
+        assertTrue(MediaPickerDialog.isImage(pickerItem("image/png", "png", "Image")));
+        assertTrue(MediaPickerDialog.isImage(pickerItem("image/webp", "webp", "Image")));
+        assertTrue(MediaPickerDialog.isImage(pickerItem("image/jpeg", "jpg", "Image")));
+    }
+
+    @Test
+    public void snapshotCacheKeysMergesCollectionsAndRetriesOnConcurrentModification() {
+        AtomicInteger attempts = new AtomicInteger();
+        AbstractCollection<String> flakyStrong = new AbstractCollection<String>() {
+            @Override
+            public Iterator<String> iterator() {
+                if (attempts.getAndIncrement() == 0) {
+                    return new Iterator<String>() {
+                        @Override public boolean hasNext() { return true; }
+                        @Override public String next() { throw new ConcurrentModificationException(); }
+                    };
+                }
+                return Arrays.asList("strong-a", "shared").iterator();
+            }
+
+            @Override
+            public int size() {
+                return 2;
+            }
+        };
+        List<Object> keys = MediaThumbnailLoader.snapshotCacheKeys(
+                flakyStrong,
+                Arrays.asList("shared", "weak-b")
+        );
+        assertEquals(Arrays.asList("strong-a", "shared", "weak-b"), keys);
+        assertEquals(2, attempts.get());
+        assertEquals(Collections.emptyList(), MediaThumbnailLoader.snapshotCacheKeys(null, null));
+    }
+
+    private static MediaPickerItem pickerItem(String mimeType, String extension, String label) {
+        return new MediaPickerItem() {
+            @Override public String url() { return "https://example.com/item." + extension; }
+            @Override public String extension() { return extension; }
+            @Override public String mimeType() { return mimeType; }
+            @Override public String label() { return label; }
+            @Override public String thumbnailUrl() { return null; }
+            @Override public String thumbnailCacheUrl() { return null; }
+            @Override public String resolution() { return null; }
+            @Override public List<? extends MediaPickerItem> resolutionOptions() { return Collections.emptyList(); }
+        };
     }
 
     @Test
@@ -331,10 +424,12 @@ public final class DownloadRemuxerTest {
     private static final class FakeTransfer implements TransferRunner {
         TransferOutcome outcome = TransferOutcome.saved();
         int cancellations;
+        Runnable onRun;
 
         @Override
         public TransferOutcome run(Context context, Reservation reservation, DownloadRequest request,
                                    int id, TransferObserver observer) {
+            if (onRun != null) onRun.run();
             return outcome;
         }
 

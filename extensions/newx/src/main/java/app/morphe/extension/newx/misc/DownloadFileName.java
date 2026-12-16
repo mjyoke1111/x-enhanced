@@ -2,6 +2,7 @@ package app.morphe.extension.newx.misc;
 
 import androidx.annotation.Nullable;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -29,10 +30,14 @@ public final class DownloadFileName {
     static final String TOKEN_NAME = "name";
     static final String TOKEN_DISPLAY_NAME = "displayName";
     static final String TOKEN_TIMESTAMP = "timestamp";
+    static final String TOKEN_DATE = "date";
     static final String TOKEN_MEDIA_INDEX = "mediaIndex";
     /** Resolution of the media being saved, e.g. {@code 1920x1080}. */
     static final String TOKEN_RESOLUTION = "resolution";
     static final String TOKEN_EXTENSION = "ext";
+
+    /** Filesystem-safe UTF-8 byte ceiling (ext4/F2FS limit is 255 bytes; leave headroom). */
+    static final int MAX_FILENAME_UTF8_BYTES = 250;
 
     /** Tokens offered as chips in the template editor, in insertion order. */
     private static final String[] EDITOR_TOKENS = {
@@ -41,6 +46,7 @@ public final class DownloadFileName {
             TOKEN_USER_NAME,
             TOKEN_NAME,
             TOKEN_TIMESTAMP,
+            TOKEN_DATE,
             TOKEN_MEDIA_INDEX,
             TOKEN_RESOLUTION,
             TOKEN_EXTENSION,
@@ -70,6 +76,7 @@ public final class DownloadFileName {
         final String screenName;
         final String name;
         final String timestamp;
+        final String date;
         final String sourcePostIdentifier;
         final String sourceUserIdentifier;
         final String sourceUserDisplayName;
@@ -89,6 +96,7 @@ public final class DownloadFileName {
             this.screenName = screenName;
             this.name = name;
             this.timestamp = timestamp;
+            this.date = extractDate(timestamp);
             this.sourcePostIdentifier = sourcePostIdentifier;
             this.sourceUserIdentifier = sourceUserIdentifier;
             this.sourceUserDisplayName = sourceUserDisplayName;
@@ -109,7 +117,7 @@ public final class DownloadFileName {
                     NewXUtils.rawSourceUserId(postText),
                     NewXUtils.rawSourceScreenName(postText),
                     NewXUtils.rawSourceDisplayName(postText),
-                    normalizeTimestamp(ToStringParser.fieldValue(postText, "timestamp")),
+                    normalizeTimestamp(rawSourceTimestamp(postText)),
                     NewXUtils.rawSourceMediaField(postText, "sourcePostIdentifier"),
                     NewXUtils.rawSourceMediaField(postText, "sourceUserIdentifier"),
                     NewXUtils.rawSourceMediaField(postText, "sourceUserDisplayName")
@@ -148,6 +156,8 @@ public final class DownloadFileName {
                     return name;
                 case TOKEN_TIMESTAMP:
                     return timestamp;
+                case TOKEN_DATE:
+                    return date;
                 case "sourcePostIdentifier":
                     return sourcePostIdentifier;
                 case "sourceUserIdentifier":
@@ -167,6 +177,7 @@ public final class DownloadFileName {
                     || token.equals(TOKEN_NAME)
                     || token.equals(TOKEN_DISPLAY_NAME)
                     || token.equals(TOKEN_TIMESTAMP)
+                    || token.equals(TOKEN_DATE)
                     || token.equals("sourcePostIdentifier")
                     || token.equals("sourceUserIdentifier")
                     || token.equals("sourceUserDisplayName")
@@ -202,24 +213,99 @@ public final class DownloadFileName {
         if (post.userId == null && pattern.contains("{" + TOKEN_USER_ID + "}")) {
             pattern = pattern.replace("{" + TOKEN_USER_ID + "}", "{" + TOKEN_USER_NAME + "}");
         }
-        String resolvedExtension = sanitizeSegment(extension, "bin");
+        String resolvedExtension = sanitizeExtension(extension, "bin");
+        String extToken = "{" + TOKEN_EXTENSION + "}";
+        String dotExtToken = "." + extToken;
+        boolean hasExplicitExt = pattern.contains(extToken);
+        boolean needsIndexSuffix = mediaCount > 1 && !pattern.contains("{" + TOKEN_MEDIA_INDEX + "}");
+        String indexSuffix = needsIndexSuffix ? "_" + (index + 1) : "";
+
+        // Separate stem and extension before sanitizing so missing tokens before `.{ext}` (e.g.
+        // `{userName}_{id}_{resolution}.{ext}`) never collapse `_.ext` into `_ext`, and multi-media
+        // suffixes always land before `.ext`.
+        if (!hasExplicitExt || pattern.endsWith(dotExtToken)) {
+            String stemPattern = pattern.endsWith(dotExtToken)
+                    ? pattern.substring(0, pattern.length() - dotExtToken.length())
+                    : pattern;
+            String stem = sanitizeSegment(
+                    renderTokens(stemPattern, post, index, resolvedExtension, resolution),
+                    null
+            );
+            if (stem == null) {
+                stem = fallbackStem(post);
+            }
+            String tail = indexSuffix + "." + resolvedExtension;
+            return assembleWithByteCap(stem, tail);
+        }
+
+        int dotExtIndex = pattern.lastIndexOf(dotExtToken);
+        if (dotExtIndex >= 0) {
+            String beforePattern = pattern.substring(0, dotExtIndex);
+            String afterPattern = pattern.substring(dotExtIndex + dotExtToken.length());
+            String before = sanitizeSegment(
+                    renderTokens(beforePattern, post, index, resolvedExtension, resolution),
+                    null
+            );
+            if (before == null) {
+                before = fallbackStem(post);
+            }
+            String after = sanitizeSegment(
+                    renderTokens(afterPattern, post, index, resolvedExtension, resolution),
+                    null
+            );
+            String tail = indexSuffix + "." + resolvedExtension + (after != null ? "_" + after : "");
+            return assembleWithByteCap(before, tail);
+        }
+
+        // Template placed `{ext}` without a preceding dot (e.g. `{id}-{ext}`).
         String stem = sanitizeSegment(
                 renderTokens(pattern, post, index, resolvedExtension, resolution),
                 null
         );
         if (stem == null) {
-            // Every token resolved to nothing; keep the pre-template naming scheme.
-            stem = sanitizeSegment(post.screenName, "twitter") + "_" +
-                    sanitizeSegment(post.id, "post");
+            stem = fallbackStem(post);
         }
-        if (mediaCount > 1 && !pattern.contains("{" + TOKEN_MEDIA_INDEX + "}")) {
-            stem = stem + "_" + (index + 1);
+        return assembleWithByteCap(stem, indexSuffix);
+    }
+
+    private static String fallbackStem(PostContext post) {
+        return sanitizeSegment(post.screenName, "twitter") + "_"
+                + sanitizeSegment(post.id, "post");
+    }
+
+    private static String assembleWithByteCap(String stem, String tail) {
+        int tailBytes = tail.getBytes(StandardCharsets.UTF_8).length;
+        int maxStemBytes = Math.max(1, MAX_FILENAME_UTF8_BYTES - tailBytes);
+        String cappedStem = truncateUtf8(stem, maxStemBytes);
+        cappedStem = cappedStem.replaceAll("[._-]+$", "");
+        if (cappedStem.isEmpty()) {
+            cappedStem = "file";
         }
-        // An explicit {ext} lets the template place the extension itself, which also means it must
-        // not be appended a second time.
-        return pattern.contains("{" + TOKEN_EXTENSION + "}")
-                ? stem
-                : stem + "." + resolvedExtension;
+        return cappedStem + tail;
+    }
+
+    static String truncateUtf8(String value, int maxBytes) {
+        if (value == null || maxBytes <= 0) return "";
+        if (value.getBytes(StandardCharsets.UTF_8).length <= maxBytes) return value;
+        StringBuilder out = new StringBuilder(Math.min(value.length(), maxBytes));
+        int bytes = 0;
+        int offset = 0;
+        while (offset < value.length()) {
+            int codePoint = value.codePointAt(offset);
+            int cpBytes = utf8Length(codePoint);
+            if (bytes + cpBytes > maxBytes) break;
+            out.appendCodePoint(codePoint);
+            bytes += cpBytes;
+            offset += Character.charCount(codePoint);
+        }
+        return out.toString();
+    }
+
+    private static int utf8Length(int codePoint) {
+        if (codePoint <= 0x7F) return 1;
+        if (codePoint <= 0x7FF) return 2;
+        if (codePoint <= 0xFFFF) return 3;
+        return 4;
     }
 
     /** Preview text for the editor, using the sample context. */
@@ -349,6 +435,42 @@ public final class DownloadFileName {
         return rendered.toString();
     }
 
+    /** Resolves the original post timestamp for reposts before falling back to the outer post. */
+    @Nullable
+    private static String rawSourceTimestamp(@Nullable String postText) {
+        if (postText == null) return null;
+
+        String repostedPost = ToStringParser.fieldValue(postText, "rePostedPost");
+        if (repostedPost != null) {
+            String repostedCanonical = ToStringParser.fieldValue(repostedPost, "canonicalPost");
+            String originalPostText = repostedCanonical != null ? repostedCanonical : repostedPost;
+            String originalTimestamp = ToStringParser.fieldValue(originalPostText, "timestamp");
+            if (originalTimestamp != null) return originalTimestamp;
+        }
+
+        String canonicalPost = ToStringParser.fieldValue(postText, "canonicalPost");
+        if (canonicalPost != null) {
+            String canonicalTimestamp = ToStringParser.fieldValue(canonicalPost, "timestamp");
+            if (canonicalTimestamp != null) return canonicalTimestamp;
+        }
+
+        return ToStringParser.fieldValue(postText, "timestamp");
+    }
+
+    /** Extracts the {@code YYYY-MM-DD} calendar date from a normalized timestamp, or null. */
+    @Nullable
+    private static String extractDate(@Nullable String normalizedTimestamp) {
+        if (normalizedTimestamp == null) return null;
+        String trimmed = normalizedTimestamp.trim();
+        if (trimmed.length() >= 10
+                && Character.isDigit(trimmed.charAt(0))
+                && trimmed.charAt(4) == '-'
+                && trimmed.charAt(7) == '-') {
+            return trimmed.substring(0, 10);
+        }
+        return null;
+    }
+
     /** Kotlin {@code Instant.toString()} is ISO-8601; collapse it into a filename-safe stamp. */
     @Nullable
     private static String normalizeTimestamp(@Nullable String raw) {
@@ -366,21 +488,25 @@ public final class DownloadFileName {
     }
 
     /**
-     * Shared filename sanitizer. Also used by the download writer for the extension fragment, so
-     * the exact same character policy applies to user text and derived values.
+     * Shared filename sanitizer. Preserves Unicode letters and digits ({@code \p{L}\p{N}}) while
+     * stripping filesystem-illegal characters and preventing parent-directory traversal.
      */
     @Nullable
     public static String sanitizeSegment(@Nullable String value, @Nullable String fallback) {
         if (value == null) return fallback;
 
         String sanitized = value.trim().replaceFirst("^@", "")
-                .replaceAll("[^A-Za-z0-9._-]+", "_")
-                // Separators are already gone, so a dot run cannot traverse; collapsing every
-                // punctuation run keeps the "no parent-directory component" property local too.
-                .replaceAll("[_.]{2,}", "_")
+                .replaceAll("[^\\p{L}\\p{N}._-]+", "_")
+                .replaceAll("\\.{2,}", "_")
                 .replaceAll("_+", "_")
                 .replaceAll("^[._-]+|[._-]+$", "");
         return sanitized.isEmpty() ? fallback : sanitized;
+    }
+
+    private static String sanitizeExtension(@Nullable String value, String fallback) {
+        if (value == null) return fallback;
+        String sanitized = value.trim().replaceAll("[^A-Za-z0-9]+", "");
+        return sanitized.isEmpty() ? fallback : sanitized.toLowerCase(java.util.Locale.ROOT);
     }
 
     private static String stringRef(String name) {

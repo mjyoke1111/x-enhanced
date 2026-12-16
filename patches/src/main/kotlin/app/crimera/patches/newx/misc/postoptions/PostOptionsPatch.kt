@@ -10,8 +10,14 @@ import app.crimera.patches.newx.misc.inlineactions.provesValueFromInstructionOnS
 import app.crimera.patches.newx.models.resolvedNewXInlineActionModels
 import app.crimera.patches.newx.models.newXInlineActionModelResolutionPatch
 import app.crimera.patches.newx.models.fieldForToStringLabel
+import app.crimera.patches.newx.settings.Categories
 import app.crimera.patches.newx.settings.newXSettingsPatch
+import app.crimera.patches.newx.settings.newXToggle
+import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
+import app.crimera.patches.newx.utils.Constants.EXTENSION_PACKAGE
 import app.crimera.patches.newx.utils.Constants.POST_OPTIONS_FILTER_DESCRIPTOR
+import app.crimera.patches.newx.utils.unsupportedOnMount
+import app.crimera.patches.settings.settingStrings
 import app.crimera.bytecode.Target
 import app.crimera.bytecode.insertHook
 import app.crimera.bytecode.methodReference
@@ -20,6 +26,7 @@ import app.crimera.patches.common.isAssignableTo
 import app.crimera.patches.common.parameterDescriptors
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.requireAtMostOne
+import app.crimera.patches.common.scopedMatchAll
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.patch.PatchDefinition
 import app.morphe.patcher.patch.mutableClassDefBy
@@ -65,6 +72,13 @@ private const val HANDLE_OPTION_ACTION_SIGNATURE = "handleOptionAction($OBJECT_D
 internal const val BROWSE_OBJECT_ACTION = "None"
 internal const val FILTERED_REPLIES_ACTION = "ServerFeedbackAction"
 internal const val TRANSLATE_ACTION = "ProtectedRetweetEdu"
+internal const val COPY_POST_TEXT_ACTION = "ConversationControlEdu"
+internal const val COPY_POST_MARKDOWN_ACTION = "DraftTweetId"
+
+private const val QUICK_COPY_TEXT_HANDLER =
+    "$EXTENSION_PACKAGE/misc/QuickCopyPostOptionHandler\$CopyText;"
+private const val QUICK_COPY_MARKDOWN_HANDLER =
+    "$EXTENSION_PACKAGE/misc/QuickCopyPostOptionHandler\$CopyMarkdown;"
 
 /** NewX icon resource initialization emits the field assignment within this small block. */
 private const val ICON_FIELD_INITIALIZATION_WINDOW = 4
@@ -190,6 +204,39 @@ private val newXPostOptionsPatch =
             injectLabelsAndIcons(contributions)
             injectActionHandlers(contributions)
         }
+    }
+
+@Suppress("unused")
+val newXQuickCopyPostActionsPatch =
+    patch(
+        name = "NewX: Quick copy post actions",
+        description = "Adds Copy post text and Copy as Markdown options to the post menu.",
+    ) {
+        unsupportedOnMount()
+        compatibleWith(COMPATIBILITY_NEW_X)
+        category("NewX patches")
+
+        newXToggle(
+            id = "newx.post_actions_media.quick_copy_actions",
+            category = Categories.POST_ACTIONS_MEDIA,
+            strings = settingStrings("piko_newx_quick_copy_actions"),
+            order = 129,
+            defaultValue = false,
+        )
+
+        newXPostOption(
+            handlerDescriptor = QUICK_COPY_TEXT_HANDLER,
+            actionName = COPY_POST_TEXT_ACTION,
+            iconResourceName = "ic_vector_notes_stroke",
+            order = 240,
+        )
+
+        newXPostOption(
+            handlerDescriptor = QUICK_COPY_MARKDOWN_HANDLER,
+            actionName = COPY_POST_MARKDOWN_ACTION,
+            iconResourceName = "ic_vector_quote_stroke",
+            order = 245,
+        )
     }
 
 private fun validateActionCarriers(contributions: List<PostOptionContribution>) {
@@ -863,11 +910,12 @@ private fun resolveIconField(resourceName: String, iconType: String): FieldRefer
     val drawableId = resourceId(ResourceType.DRAWABLE, resourceName)
     val fields =
         Fingerprint(
+            definingClass = "Lcom/x/icons/",
             name = "<clinit>",
             returnType = "V",
             parameters = emptyList(),
             filters = listOf(literal(drawableId)),
-        ).matchAll().mapNotNull { match ->
+        ).scopedMatchAll().mapNotNull { match ->
             val literalIndex = match.instructionMatches.single().index
             val fieldCandidates = match.method.instructions
                 .drop(literalIndex + 1)
