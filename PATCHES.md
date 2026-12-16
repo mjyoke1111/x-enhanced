@@ -1,6 +1,6 @@
 # X Enhanced — Patch Catalog
 
-**Bundle version:** `4.1.0` · **Total patches:** 79
+**Bundle version:** `4.2.0` · **Total patches:** 79
 
 > Auto-generated from [`patches-list.json`](patches-list.json).
 

@@ -1,5 +1,22 @@
 # Verification
 
+## v4.2.0 — Master Auto-translate everywhere switch, fullscreen photo gallery & bio caption translation (2026-12-17)
+
+- **Summary of changes**:
+  - **Master translation switch (`PostTranslator`, `QuotedPostTranslator`, `VideoCaptionTranslator`, `ArticleTranslator`, `DmTranslator`, `TranslatorPatch`, `strings.xml`)**: Added `Auto-translate everywhere` (`newx.translation.auto_all`, `order = 340`, default `false`) via `PostTranslator.autoTranslateAllEnabled()`, OR'd across timeline, quoted/nested posts, photo/video captions, bios, notifications, DMs, Community Notes, and X Articles while preserving per-article `Original` overrides, plus `AutoTranslateEverywhereTest`.
+  - **Fullscreen photo gallery & Compose bio card hooks (`VideoCaptionTranslationHooks`, `VideoCaptionTranslator`, `strings.xml`)**: Extended flat-entity text hooks to `com.x.media` fullscreen photo captions (`translateVideoCaption`, `1` site) alongside `com.x.video.tab` (`4` sites) and hooked Compose bio cards across `com.x.profile.miniprofile`, `com.x.profile`, and `com.x.article.content` (`translateBioCaption`, `4` sites) using `expandRegistersOnOwner(..., numberOfParameterRegisters + 3)` and `ifEqz` range guards. Updated caption setting copy to **Auto-translate photo & video captions**.
+- **Verification (Colab `xe-media-all`, stopped cleanly after verification; `BUILD SUCCESSFUL in 2m 3s`)**:
+  - `:extensions:newx:testDebugUnitTest`: **661 / 661 passed** (`80` classes, incl. `AutoTranslateEverywhereTest` `4/4`, `0` failures, `0` errors, `0` skipped).
+  - `:extensions:shared:library:testDebugUnitTest`: **0 / 0** (`0` failures, `0` errors, `0` skipped).
+  - `:patches:test`: **152 / 152 passed** (`18` classes, `0` failures, `0` errors, `0` skipped).
+  - `:patches:checkStringResources`: **Verified `13,510` strings**, no issues found (`1,096` `values/newx/strings.xml`).
+  - `:extensions:newx:lintRelease`, `:patches:animalsnifferMain`, `:patches:checkExtensionDescriptors` (**166** references validated against **5,286** classes / **33,665** methods), `:patches:lintNewxResolvers`, `:patches:generatePatchesList`: **all passed** (`79 / 79` NewX patches; `patches-4.2.0.mpp` = `6,987,076` bytes).
+  - **Real Morphe Patcher (`validate = true`) against stock X `12.51.0-prod.01` (`stock-base.apk`) across all 4 modes (`VERIFY_4_MODES_ALL_GREEN`)**:
+    - `main`: **73 / 73 applied**, `failed = 0`, `regErrors = 0`, `reachableUnpatched = 0`, **`1,096 / 1,096`** ARSC strings, `mediaCaptionCalls = 1`, `videoTabCalls = 4`, `bioCaptionCalls = 4`, `wvBound = 1`, `wvState = 1`, `wvRelease = 1`, `wvPageFinished = 1`.
+    - `clone-xenhanced`: **75 / 75 applied**, `failed = 0`, `regErrors = 0`, `reachableUnpatched = 0`, **`1,096 / 1,096`** ARSC strings, `mediaCaptionCalls = 1`, `videoTabCalls = 4`, `bioCaptionCalls = 4`, `wvBound = 1`, `wvState = 1`, `wvRelease = 1`, `wvPageFinished = 1`.
+    - `alt` (`NewX: Restore Twitter branding` + `NewX: Clone`): **2 / 2 applied**, `failed = 0`, `regErrors = 0`, `reachableUnpatched = 0`, **`1,096 / 1,096`** ARSC strings.
+    - `mount`: **72 / 72 applied**, `failed = 0`, `regErrors = 0`, `reachableUnpatched = 0`, **`1,096 / 1,096`** ARSC strings, `mediaCaptionCalls = 1`, `videoTabCalls = 4`, `bioCaptionCalls = 4`, `wvBound = 1`, `wvState = 1`, `wvRelease = 1`, `wvPageFinished = 1`.
+
 ## v4.0.0 — Clean X Enhanced-only bundle (79 patches, Instagram & legacy Twitter removed — 2026-12-17)
 
 - **Summary of changes**:

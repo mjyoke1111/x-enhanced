@@ -4,10 +4,10 @@
 
 ## Stock-first defaults & privacy
 
-- **Opt-in by default:** This feature is **OFF** after patching. Enable **Bypass withheld restrictions** in **Piko Settings → Content → Withheld bypass** and restart X when you want to use it.
+- **Opt-in by default:** This feature is **OFF** after patching. Enable **Bypass withheld restrictions** in **X Enhanced Settings → Content → Withheld bypass** and restart X when you want to use it.
 - **No third-party relay by default:** Relayed requests carry your X session headers (`authorization`, `cookie`). For privacy and security, **API relay URL is left blank by default** — no traffic is ever routed through an unknown third-party relay unless you explicitly configure your own URL.
 - **Without a relay:** Turning on **Bypass withheld restrictions** strips client-side `withheld_scope` / `withheld_in_countries` flags and uses the fallback API (`https://api.fxtwitter.com`) to recover withheld post tombstones and profile bios.
-- **Full bypass (timelines, profiles, replies, searches, media, and X Spaces):** Deploy your own private free **API Relay** (~2 minutes) using Step 1 below and paste your URL into **Piko Settings** or the Morphe patch options.
+- **Full bypass (timelines, profiles, replies, searches, media, and X Spaces):** Deploy your own private free **API Relay** (~2 minutes) using Step 1 below and paste your URL into **X Enhanced Settings** or the Morphe patch options.
 
 > 💡 **Don't worry about hitting free limits:** **Selective on-demand relay** is enabled by default. Normal browsing goes directly to X (`0` relay requests). Only withheld posts, withheld profiles, blocked searches, blocked media, and blocked Spaces are sent through your relay — saving ~95% of your free quota.
 
@@ -80,7 +80,7 @@ If you don't want to deploy a serverless relay, you can paste a `socks5://user:p
 You can configure the relay in **either** place:
 
 ### Method 1 — Inside the X app (After patching)
-1. Open the patched X app and tap your profile picture → **Settings & privacy → Piko settings**.
+1. Open the patched X app and tap your profile picture → **Settings & privacy → X Enhanced Settings**.
 2. Tap **Content → Withheld bypass**.
 3. Turn **Bypass withheld restrictions** **ON** and make sure **Selective on-demand relay** is **ON**.
 4. Tap **API relay URL** and paste your self-hosted relay URL (example: `https://x-relay-withheld.yourname.workers.dev`).
@@ -89,7 +89,7 @@ You can configure the relay in **either** place:
 ### Method 2 — Inside Morphe Manager (Before patching)
 1. When selecting patches for X in Morphe Manager, tap the ⚙️ settings icon next to **NewX: Bypass withheld restrictions**.
 2. Paste your self-hosted relay URL into **API relay URL (optional)** before starting the patch.
-3. After installing, open **Piko settings → Content → Withheld bypass**, turn **Bypass withheld restrictions** **ON**, and restart X.
+3. After installing, open **X Enhanced Settings → Content → Withheld bypass**, turn **Bypass withheld restrictions** **ON**, and restart X.
 
 ---
 

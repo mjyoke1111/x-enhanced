@@ -33,7 +33,7 @@ body:
     id: patches-version
     attributes:
       label: X Enhanced bundle version
-      description: Version of the X Enhanced .mpp bundle (e.g., 4.0.0).
+      description: Version of the X Enhanced .mpp bundle (e.g., 4.2.0).
     validations:
       required: true
 
