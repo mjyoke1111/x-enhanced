@@ -48,7 +48,7 @@
 
 </div>
 
-> **Source &amp; Signed Bundle Only:** X Enhanced ships auditable GPL-3.0 source code and attested `.mpp` Morphe patch bundles — never pre-patched APKs. Built on [Piko](https://github.com/crimera/piko) by crimera and [Morphe Patcher](https://github.com/MorpheApp), and tuned specifically for stock X `12.48.1–12.51.0-prod.01` (`79` focused patches — upstream Instagram and legacy Twitter modules removed in `v4.0.0`).
+> **Source &amp; Signed Bundle Only:** X Enhanced ships auditable GPL-3.0 source code and attested `.mpp` Morphe patch bundles — never pre-patched APKs. Built on [Piko](https://github.com/crimera/piko) by crimera and [Morphe Patcher](https://github.com/MorpheApp), and tuned specifically for stock X `12.48.1–12.51.0-prod.01` (`79` focused X Enhanced patches).
 
 ---
 
@@ -85,8 +85,8 @@
 3. **Patch, install &amp; verify** — Tap **Patch**, install the complete split output, and keep future releases current inside **X Enhanced → Advanced → App updates**. Every release ships GitHub build provenance attestation:
 
 ```bash
-curl -fsSLO https://github.com/mjyoke1111/x-enhanced/releases/latest/download/patches-4.0.0.mpp
-gh attestation verify patches-4.0.0.mpp --repo mjyoke1111/x-enhanced
+curl -fsSLO https://github.com/mjyoke1111/x-enhanced/releases/latest/download/patches-4.1.0.mpp
+gh attestation verify patches-4.1.0.mpp --repo mjyoke1111/x-enhanced
 ```
 
 Full step-by-step setup and ADB crash diagnostics live in [`docs/INSTALL.md`](docs/INSTALL.md).
@@ -99,7 +99,7 @@ Full step-by-step setup and ADB crash diagnostics live in [`docs/INSTALL.md`](do
 
 | Domain | Included Capabilities (`79` Modular Patches) |
 |---|---|
-| **🌐 Instant Translation Engine** | Scroll-ahead prefetch (`+30 / -4` across `512` tracked entries via tail-sliced extraction), unified mixed-language batching on **Google** (`clients5.google.com` anti-429 multi-host POST) &amp; **Bing** keyless Edge, **Pre-translate before showing** (`450 ms` non-blocking background feed hold), synchronous zero-flash Post Detail cache resolution, `Application.onCreate` disk-cache + TLS keep-alive warm-up, binary disk LRU cache (`4,096` memory / `2,048` disk / `2 MiB`), and **10 total providers** (Google, Bing, Lingva, FxTwitter, DeepL, DeepLX, Claude, Gemini, LibreTranslate, OpenAI-compatible) across timelines, replies, post details, quoted &amp; nested sub-quotes, fullscreen video captions, DMs, X Articles, Community Notes, bios, and notifications — with `113+` searchable languages, bilingual mode, and clickable `@mention`/`#hashtag`/`$cashtag`/URL entity re-spanning. |
+| **🌐 Instant Translation Engine** | Scroll-ahead prefetch (`+30 / -4` across `512` tracked entries via tail-sliced extraction), unified mixed-language batching on **Google** (`clients5.google.com` anti-429 multi-host POST) &amp; **Bing** keyless Edge, **Pre-translate before showing** (`450 ms` non-blocking background feed hold), synchronous zero-flash Post Detail cache resolution, `Application.onCreate` disk-cache + TLS keep-alive warm-up, binary disk LRU cache (`4,096` memory / `2,048` disk / `2 MiB`), and **10 total providers** (Google, Bing, Lingva, FxTwitter, DeepL, DeepLX, Claude, Gemini, LibreTranslate, OpenAI-compatible) across timelines, replies, post details, quoted &amp; nested sub-quotes, fullscreen video captions, DMs, X Articles (native reader, WebView reader &amp; in-app browser), Community Notes, bios, and notifications — with `113+` searchable languages, bilingual mode, and clickable `@mention`/`#hashtag`/`$cashtag`/URL entity re-spanning. |
 | **🧹 Timeline &amp; Post Filter v3** | Promoted ad &amp; Grok/AI post removal, Post Filter v3 (regex, whole word, hashtags, 7 media modes, language filters, per-timeline scopes, rule expiration), verified-account type filters, repost/quote/social-proof filters, For You topic filtering, pinned home tab restore, automatic refresh suppression, and cold-start timeline position persistence. |
 | **🎬 Media &amp; Video Player** | Inline post download button, custom output folders &amp; author subfolders, gallery-viewer Save redirect, Live/HLS replay downloads, `.m4a` audio extraction, lossless PNG/WebP, animated `.gif`/`.webp` export, native player for video website cards, default quality &amp; playback speed, hold-to-speed-up, Force PiP, swipe/auto-advance locks, double-tap block, overlay auto-hide timer, and immersive fullscreen system bars. |
 | **🎨 Themes, UI &amp; Navigation** | AMOLED high-contrast, Material You &amp; Dim themes, unlocked accent/app color selector, custom fonts, bottom NavBar / Drawer / Profile / Explore / Search tab editors, client-side bookmark folders without X Premium, exact counts (no `1.2K` abbreviation), hide metrics/dividers/compose/reply bar, native Android text selection menu, and optional **Restore Twitter branding**. |
@@ -129,15 +129,15 @@ Full step-by-step setup and ADB crash diagnostics live in [`docs/INSTALL.md`](do
 <a id="verification"></a>
 ## 🛡️ Performance, Slimming &amp; End-to-End Verification
 
-Removing leftover upstream Instagram (`73` patches) and legacy pre-NewX Twitter (`77` patches) modules leaves a focused **79-patch** X Enhanced bundle that cuts the compiled `.mpp` artifact in half while passing every test, lint, and real-APK patcher gate:
+Shipping exclusively as a focused **79-patch** X Enhanced bundle (since `v4.0.0`) cuts the compiled `.mpp` artifact in half while passing every test, lint, and real-APK patcher gate:
 
-- **Bundle size reduction (`v3.18.0 → v4.0.0`)**: `13,905,663 B` (`13.26 MiB`) → **`6,955,874 B` (`6.63 MiB`, `-50.0%` / `-6.63 MiB`)** across `3` clean `.mpe` modules (`newx.mpe`, `shared.mpe`, `change-version-code.mpe`) and **`79 / 79` NewX patches** (`0` Instagram, `0` legacy Twitter).
+- **Bundle size reduction (`v3.18.0 → v4.0.0`)**: `13,905,663 B` (`13.26 MiB`) → **`6,955,874 B` (`6.63 MiB`, `-50.0%` / `-6.63 MiB`)** across `3` clean `.mpe` modules (`newx.mpe`, `shared.mpe`, `change-version-code.mpe`) and **`79 / 79` NewX patches**.
 - **Translation & runtime hardening**: Keep-alive TLS socket warm-up (`TranslationHttp.prewarmConnection`), multi-host Google `clients5` `Semaphore(4)` throttling & cooldown circuit breaker with Bing Edge failover, binary disk LRU cache (`4,096` memory / `2,048` disk / `2 MiB`), bounded priority prefetch queue (`64`), `ReflectionCache` (`7.9×` hit / `10.3×` miss), and `DiagnosticRedactor.sanitize` (`36.9×`).
 
 | Gate | Scope / Command | Latest Result |
 |---|---|---|
-| **Extension & Patch Unit Tests** | `:extensions:newx:testDebugUnitTest` + `:patches:test` | **801 / 801 passed** (`649` NewX across `78` classes + `152` patches across `18` classes; `0` failures/skips) |
-| **Static Analysis & Resource Checks** | `:extensions:newx:lintRelease`, `:patches:checkStringResources`, `:patches:animalsnifferMain`, `:patches:checkExtensionDescriptors`, `:patches:lintNewxResolvers` | **BUILD SUCCESSFUL** (`13,506` localized strings verified, `165` descriptor refs across `5,256` classes / `33,539` methods, `0` resolver lint findings) |
+| **Extension & Patch Unit Tests** | `:extensions:newx:testDebugUnitTest` + `:patches:test` | **809 / 809 passed** (`657` NewX across `79` classes + `152` patches across `18` classes; `0` failures/skips) |
+| **Static Analysis & Resource Checks** | `:extensions:newx:lintRelease`, `:patches:checkStringResources`, `:patches:animalsnifferMain`, `:patches:checkExtensionDescriptors`, `:patches:lintNewxResolvers` | **BUILD SUCCESSFUL** (`13,506` localized strings verified, `166` descriptor refs across `5,256` classes / `33,539` methods, `0` resolver lint findings) |
 | **Real Morphe Patcher (`main`)** | `validate = true` against stock X `12.51.0-prod.01` | **73 / 73 applied**, `failed = 0`, `21` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094` ARSC strings** |
 | **Real Morphe Patcher (`clone-xenhanced`)** | `X Enhanced branding` + `Clone` + `App updates` baked feed URL | **75 / 75 applied**, `failed = 0`, `21` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094` ARSC strings** |
 | **Real Morphe Patcher (`alt`)** | `NewX: Restore Twitter branding` + `NewX: Clone` | **2 / 2 applied**, `failed = 0`, `5` DEX files, `regErrors = 0`, `reachableUnpatched = 0`, **`1,094 / 1,094` ARSC strings** |
@@ -253,9 +253,9 @@ Generated automatically from [`patches-list.json`](patches-list.json) on every r
 
 | Project | Scope | Latest | Link |
 |---|---|---|---|
-| **X Enhanced** *(this repo)* | Focused **79-patch** bundle for X (`12.48.1–12.51.0-prod.01`) | [`v4.0.0`](https://github.com/mjyoke1111/x-enhanced/releases/latest) | [`mjyoke1111/x-enhanced`](https://github.com/mjyoke1111/x-enhanced) |
+| **X Enhanced** *(this repo)* | Focused **79-patch** bundle for X (`12.48.1–12.51.0-prod.01`) | [`v4.1.0`](https://github.com/mjyoke1111/x-enhanced/releases/latest) | [`mjyoke1111/x-enhanced`](https://github.com/mjyoke1111/x-enhanced) |
 | **G Photos Ultimate** | Modular **22-patch** bundle for Google Photos (`8.0.0–8.4.0`) | [`v1.2.1`](https://github.com/mjyoke1111/gphotos-ultimate/releases/latest) | [`mjyoke1111/gphotos-ultimate`](https://github.com/mjyoke1111/gphotos-ultimate) |
-| **MJYOKE Morphe Patches** | Unified **101-patch** 1-tap source bundling both X Enhanced &amp; G Photos Ultimate | [`v4.1.0`](https://github.com/mjyoke1111/mjyoke-morphe-patches/releases/latest) | [`mjyoke1111/mjyoke-morphe-patches`](https://github.com/mjyoke1111/mjyoke-morphe-patches) |
+| **MJYOKE Morphe Patches** | Unified **101-patch** 1-tap source bundling both X Enhanced &amp; G Photos Ultimate | [`v4.2.0`](https://github.com/mjyoke1111/mjyoke-morphe-patches/releases/latest) | [`mjyoke1111/mjyoke-morphe-patches`](https://github.com/mjyoke1111/mjyoke-morphe-patches) |
 
 [Install Guide](docs/INSTALL.md) · [Patch Catalog](PATCHES.md) · [Verification Ledger](docs/VERIFICATION.md) · [Building from Source](docs/BUILDING.md) · [Changelog](CHANGELOG.md) · [Credits &amp; Attribution](CREDITS.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/mjyoke1111/x-enhanced/issues)
 
