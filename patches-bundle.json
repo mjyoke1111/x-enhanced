@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-16T11:09:09",
-  "description": "## [3.16.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.15.0...v3.16.0) (2026-12-16)\n\n### ✨ New Features\n\n* **newx:** sync X Enhanced v3.9.0 instant auto-translation (prefetch, batching, circuit breaker, disk cache) ([dfb2711](https://github.com/mjyoke1111/x-enhanced/commit/dfb2711d4767d3cfd79bf89fcec338340dd0754a))",
-  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.16.0/patches-3.16.0.mpp",
+  "created_at": "2026-12-16T13:27:48",
+  "description": "## [3.17.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.16.0...v3.17.0) (2026-12-16)\n\n### ✨ New Features\n\n* **newx:** sync X Enhanced v4.0.0 (Google clients5 anti-429, video captions & nested sub-quote auto-translation, DEX/monolith slimming) ([cd0cf28](https://github.com/mjyoke1111/x-enhanced/commit/cd0cf288a0ff705d328cca893c29314ca078464e))",
+  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.17.0/patches-3.17.0.mpp",
   "signature_download_url": "",
-  "version": "3.16.0"
+  "version": "3.17.0"
 }

@@ -77,7 +77,7 @@ Nothing changes until you switch it on, and every toggle reverts without reinsta
 Generated from [`patches-list.json`](patches-list.json) on every release.
 
 <!-- PATCHES_START -->
-> **[v3.16.0](https://github.com/mjyoke1111/x-enhanced/releases/tag/v3.16.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;229 patches total
+> **[v3.17.0](https://github.com/mjyoke1111/x-enhanced/releases/tag/v3.17.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;229 patches total
 <details>
 <summary>📦 NewX&nbsp;&nbsp;•&nbsp;&nbsp;79 patches</summary>
 <br>
@@ -163,7 +163,7 @@ Generated from [`patches-list.json`](patches-list.json) on every release.
 | [NewX: Show sensitive media](#newx-show-sensitive-media) | Shows sensitive and age-restricted media without confirmation in NewX. |  |
 | [NewX: Theme](#newx-theme) | Chooses between the original NewX colors and the Material You, high-contrast, and Dim themes. |  |
 | [NewX: Timeline post-type filters](#newx-timeline-post-type-filters) | Adds toggles to hide reposts, quote posts, and social-proof recommendations in timelines. |  |
-| [NewX: Translator](#newx-translator) | Adds a Translate post-menu option and optional inline/auto translation across timelines, replies, quoted posts, X Articles, Community Notes, bios, and notifications with free or custom translators (Google, Bing, Lingva, FxTwitter, OpenAI-compatible, Anthropic, Gemini, DeepL, DeepLX, LibreTranslate). |  |
+| [NewX: Translator](#newx-translator) | Adds a Translate post-menu option and optional inline/auto translation across timelines, replies, quoted posts, nested quoted posts, video captions, X Articles, Community Notes, bios, and notifications with free or custom translators (Google, Bing, Lingva, FxTwitter, OpenAI-compatible, Anthropic, Gemini, DeepL, DeepLX, LibreTranslate). |  |
 | [NewX: Unlock color customization](#newx-unlock-color-customization) | Unlocks the built-in app color selector for non-Premium users. |  |
 | [NewX: Unlock downloads](#newx-unlock-downloads) | Unlocks media downloads and offline video saving in NewX. |  |
 | [NewX: Video player enhancements](#newx-video-player-enhancements) | Adds default video quality and playback speed controls, hold-to-speed-up, resume position, HEVC preference, refresh-rate switch blocking, overlay auto-hide timer, double-tap-to-like blocking, Force PiP, and playback tuning flags. |  |

@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "3.16.0",
+  "version": "3.17.0",
   "patches": [
     {
       "name": "Add ability to copy media link",
@@ -7337,7 +7337,7 @@
     },
     {
       "name": "NewX: Translator",
-      "description": "Adds a Translate post-menu option and optional inline/auto translation across timelines, replies, quoted posts, X Articles, Community Notes, bios, and notifications with free or custom translators (Google, Bing, Lingva, FxTwitter, OpenAI-compatible, Anthropic, Gemini, DeepL, DeepLX, LibreTranslate).",
+      "description": "Adds a Translate post-menu option and optional inline/auto translation across timelines, replies, quoted posts, nested quoted posts, video captions, X Articles, Community Notes, bios, and notifications with free or custom translators (Google, Bing, Lingva, FxTwitter, OpenAI-compatible, Anthropic, Gemini, DeepL, DeepLX, LibreTranslate).",
       "default": true,
       "category": "NewX patches",
       "compatiblePackages": [

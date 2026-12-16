@@ -1,3 +1,9 @@
+## [3.17.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.16.0...v3.17.0) (2026-12-16)
+
+### ✨ New Features
+
+* **newx:** sync X Enhanced v4.0.0 (Google clients5 anti-429, video captions & nested sub-quote auto-translation, DEX/monolith slimming) ([549d571](https://github.com/mjyoke1111/x-enhanced/commit/549d571c6598322f73b58677a7f5cf41bfa18097))
+
 ## [3.16.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.15.0...v3.16.0) (2026-12-16)
 
 ### ✨ New Features
