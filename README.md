@@ -15,6 +15,7 @@
   <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="https://img.shields.io/github/downloads/mjyoke1111/x-enhanced/total?style=for-the-badge&label=downloads&color=34D399" alt="Total downloads" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="https://img.shields.io/github/downloads/mjyoke1111/x-enhanced/latest/total?style=for-the-badge&label=latest%20downloads&color=10B981" alt="Latest release downloads" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/mjyoke1111/x-enhanced/release.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/build_pull_request.yml"><img src="https://img.shields.io/github/actions/workflow/status/mjyoke1111/x-enhanced/build_pull_request.yml?branch=main&style=for-the-badge&label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-A78BFA?style=for-the-badge" alt="GPL-3.0" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/stargazers"><img src="https://img.shields.io/github/stars/mjyoke1111/x-enhanced?style=for-the-badge&color=FBBF24" alt="Stars" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/network/members"><img src="https://img.shields.io/github/forks/mjyoke1111/x-enhanced?style=for-the-badge&color=38BDF8&label=Forks" alt="GitHub Forks" /></a>
