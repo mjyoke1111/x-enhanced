@@ -1,3 +1,9 @@
+## [3.15.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.1...v3.15.0) (2026-12-16)
+
+### ✨ New Features
+
+* **newx:** sync X Enhanced v3.5.0-v3.8.0 (113+ languages, translation fixes, VerifyError fix, in-app updater, clone defaults) ([60d00fd](https://github.com/mjyoke1111/x-enhanced/commit/60d00fde2a6c8fb81f48006aae69d1fc9bb3e498))
+
 ## [3.14.1](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.0...v3.14.1) (2026-12-15)
 
 ### 🐛 Bug Fixes

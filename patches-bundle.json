@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-15T04:02:09",
-  "description": "## [3.14.1](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.0...v3.14.1) (2026-12-15)\n\n### 🐛 Bug Fixes\n\n* **newx:** install the crash handler before every other startup initializer ([0ff2e4b](https://github.com/mjyoke1111/x-enhanced/commit/0ff2e4b5f2ed19c8ae37745bc5d804e265d7a920))",
-  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.14.1/patches-3.14.1.mpp",
+  "created_at": "2026-12-16T10:00:11",
+  "description": "## [3.15.0](https://github.com/mjyoke1111/x-enhanced/compare/v3.14.1...v3.15.0) (2026-12-16)\n\n### ✨ New Features\n\n* **newx:** sync X Enhanced v3.5.0-v3.8.0 (113+ languages, translation fixes, VerifyError fix, in-app updater, clone defaults) ([40ec7c1](https://github.com/mjyoke1111/x-enhanced/commit/40ec7c1c22edd7121076c9376bf74e40575baca2))",
+  "download_url": "https://github.com/mjyoke1111/x-enhanced/releases/download/v3.15.0/patches-3.15.0.mpp",
   "signature_download_url": "",
-  "version": "3.14.1"
+  "version": "3.15.0"
 }
