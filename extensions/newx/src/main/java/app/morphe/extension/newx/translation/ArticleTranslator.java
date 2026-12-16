@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.webkit.WebView;
 import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
@@ -65,7 +66,7 @@ public final class ArticleTranslator {
     private static final Set<String> DISMISSED_CHIP_ARTICLES = ConcurrentHashMap.newKeySet();
     private static final Set<Object> ACTIVE_READER_COMPONENTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<Object> RESUMED_READER_COMPONENTS =
+    static final Set<Object> RESUMED_READER_COMPONENTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static volatile String activeArticleId;
     private static volatile boolean activeShowingTranslation;
@@ -81,7 +82,7 @@ public final class ArticleTranslator {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Object ARTICLE_SKIPPED = new Object();
 
-    private static final ThreadPoolExecutor EXECUTOR = new ThreadPoolExecutor(
+    static final ThreadPoolExecutor EXECUTOR = new ThreadPoolExecutor(
             3,
             3,
             30L,
@@ -108,7 +109,7 @@ public final class ArticleTranslator {
         };
     }
 
-    private static Handler mainHandler() {
+    static Handler mainHandler() {
         Handler current = mainHandler;
         if (current == null) {
             current = new Handler(Looper.getMainLooper());
@@ -146,6 +147,7 @@ public final class ArticleTranslator {
         if (!holders.isEmpty()) {
             PostTranslator.postResetComposeStates(holders);
         }
+        ArticleWebViewTranslator.clearStates();
     }
 
     static void clearArticleOverrides() {
@@ -159,6 +161,7 @@ public final class ArticleTranslator {
         if (!holders.isEmpty()) {
             PostTranslator.postResetComposeStates(holders);
         }
+        ArticleWebViewTranslator.onOverridesCleared();
     }
 
     public static boolean articleAutoTranslateEnabled() {
@@ -195,6 +198,7 @@ public final class ArticleTranslator {
         ARTICLE_OVERRIDE_VALUES.put(articleId, next);
         DISMISSED_CHIP_ARTICLES.remove(articleId);
         publishArticleOverride(articleId, next);
+        ArticleWebViewTranslator.onArticleOverrideChanged(articleId, next);
         if (articleId.equals(activeArticleId)) {
             activeShowingTranslation = next;
             activeTranslating = false;
@@ -240,6 +244,7 @@ public final class ArticleTranslator {
                         public Object invoke() {
                             RESUMED_READER_COMPONENTS.add(component);
                             postRefreshToggleChip();
+                            ArticleWebViewTranslator.onReaderResumed();
                             return null;
                         }
                     },
@@ -249,6 +254,7 @@ public final class ArticleTranslator {
                             RESUMED_READER_COMPONENTS.remove(component);
                             if (RESUMED_READER_COMPONENTS.isEmpty()) {
                                 postRemoveToggleChip();
+                                ArticleWebViewTranslator.onReaderPaused();
                             }
                             return null;
                         }
@@ -261,6 +267,7 @@ public final class ArticleTranslator {
                             if (RESUMED_READER_COMPONENTS.isEmpty()) {
                                 activeArticleId = null;
                                 postRemoveToggleChip();
+                                ArticleWebViewTranslator.onReaderPaused();
                             }
                             return null;
                         }
@@ -272,7 +279,7 @@ public final class ArticleTranslator {
         }
     }
 
-    private static void updateToggleChipState(
+    static void updateToggleChipState(
             String articleId,
             boolean showingTranslation,
             boolean translating,
@@ -545,6 +552,38 @@ public final class ArticleTranslator {
             NewXLogger.printException(() -> "NewX article preview card auto-translation failed", exception);
             return article;
         }
+    }
+
+    /**
+     * Hooked in X's {@code ArticleStateManager} right after binding a pooled or fresh
+     * {@link WebView} for an article screen.
+     */
+    public static void onArticleWebViewBound(@Nullable WebView webView, @Nullable Object articleArgs) {
+        ArticleWebViewTranslator.onArticleWebViewBound(webView, articleArgs);
+    }
+
+    /**
+     * Hooked at the end of X's {@code ArticleState} constructor so translation starts as soon as
+     * {@code isLoading} transitions to {@code false} (SPA preload or {@code loadUrl}).
+     */
+    public static void onArticleWebViewState(@Nullable WebView webView, boolean isLoading) {
+        ArticleWebViewTranslator.onArticleWebViewState(webView, isLoading);
+    }
+
+    /**
+     * Hooked at the start of X's {@code ArticleStateManager} release method before the
+     * {@link WebView} is returned to X's pool.
+     */
+    public static void onArticleWebViewReleased(@Nullable WebView webView) {
+        ArticleWebViewTranslator.onArticleWebViewReleased(webView);
+    }
+
+    /**
+     * Hooked at the start of X's main {@code WebViewClient.onPageFinished} so fallback-URL
+     * article loads and directly opened article URLs are translated automatically.
+     */
+    public static void onWebViewPageFinished(@Nullable WebView webView, @Nullable String url) {
+        ArticleWebViewTranslator.onWebViewPageFinished(webView, url);
     }
 
     private static boolean isCoolingDown(@Nullable Object state) {
@@ -1148,7 +1187,7 @@ public final class ArticleTranslator {
         }
     }
 
-    private static boolean isSkippedSourceLanguage(
+    static boolean isSkippedSourceLanguage(
             @Nullable String source,
             String targetLanguage,
             Set<String> excluded
@@ -1766,6 +1805,14 @@ public final class ArticleTranslator {
             Function0<?> onDestroy
     ) {
         throw new IllegalStateException("Unpatched article lifecycle bridge");
+    }
+
+    static String readArticleArgsId(Object articleArgs) {
+        throw new IllegalStateException("Unpatched article args bridge");
+    }
+
+    static String readArticleArgsFallbackUrl(Object articleArgs) {
+        throw new IllegalStateException("Unpatched article args bridge");
     }
 
     static final class PreviewCardTranslation {

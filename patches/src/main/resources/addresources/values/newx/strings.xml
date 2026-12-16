@@ -550,7 +550,7 @@
     <string name="piko_newx_translation_pretranslate_hold_title">Pre-translate before showing</string>
     <string name="piko_newx_translation_pretranslate_hold_summary">Briefly waits (up to 450 ms) on background feed loads to translate top posts before they appear, reducing untranslated flashes</string>
     <string name="piko_newx_translation_article_auto_title">Auto-translate articles</string>
-    <string name="piko_newx_translation_article_auto_summary">Automatically translates native X Articles (title, summary, paragraphs, and captions) using the selected translator.</string>
+    <string name="piko_newx_translation_article_auto_summary">Automatically translates X Articles (native reader, WebView reader, and preview cards) using the selected translator.</string>
     <string name="piko_newx_translation_menu_action">Translate</string>
     <string name="piko_newx_translation_error_no_post">Could not find the selected post</string>
     <string name="piko_newx_translation_error_no_screen">Could not find the active screen</string>

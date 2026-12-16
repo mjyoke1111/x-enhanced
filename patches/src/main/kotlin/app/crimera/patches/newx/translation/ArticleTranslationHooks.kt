@@ -37,6 +37,8 @@ private const val ARTICLE_PACKAGE = "Lcom/x/article/content/"
 private const val ARTICLE_ROOT_PACKAGE = "Lcom/x/article/"
 private const val ARTICLE_MODELS_PACKAGE = "Lcom/x/models/articles/"
 private const val ARTICLE_CARDS_PACKAGE = "Lcom/x/cards/impl/article/"
+private const val ARTICLE_NAVIGATION_PACKAGE = "Lcom/x/navigation/"
+private const val WEBVIEW_PACKAGE = "Lcom/x/webview/"
 private const val ESSENTY_LIFECYCLE_PACKAGE = "Lcom/arkivanov/essenty/lifecycle/"
 private const val DECOMPOSE_PACKAGE = "Lcom/arkivanov/decompose/"
 private const val ARTICLE_TRANSLATOR_DESCRIPTOR =
@@ -48,6 +50,8 @@ private const val ARTICLE_ARRAY_LIST_DESCRIPTOR = "Ljava/util/ArrayList;"
 private const val ARTICLE_MODIFIER_DESCRIPTOR = "Landroidx/compose/ui/Modifier;"
 private const val ARTICLE_COMPOSER_DESCRIPTOR = "Landroidx/compose/runtime/Composer;"
 private const val ARTICLE_FUNCTION0_DESCRIPTOR = "Lkotlin/jvm/functions/Function0;"
+private const val WEBVIEW_DESCRIPTOR = "Landroid/webkit/WebView;"
+private const val WEBVIEW_CLIENT_DESCRIPTOR = "Landroid/webkit/WebViewClient;"
 private const val STRING_BUILDER_DESCRIPTOR = "Ljava/lang/StringBuilder;"
 
 private val FIELD_WRITE_OPCODES =
@@ -147,6 +151,57 @@ private object ArticlePreviewModelFingerprint : Fingerprint(
     custom = { method, _ ->
         val literals = method.stringLiterals()
         ", title=" in literals && ", previewText=" in literals
+    },
+)
+
+private object ArticleStateFingerprint : Fingerprint(
+    definingClass = ARTICLE_ROOT_PACKAGE,
+    name = "toString",
+    returnType = ARTICLE_STRING_DESCRIPTOR,
+    parameters = emptyList(),
+    filters = listOf(string("ArticleState(webView=")),
+    custom = { method, _ ->
+        val literals = method.stringLiterals()
+        ", isLoading=" in literals && literals.any { it.contains("isPreloaded=") }
+    },
+)
+
+private object ArticleArgsFingerprint : Fingerprint(
+    definingClass = ARTICLE_NAVIGATION_PACKAGE,
+    name = "toString",
+    returnType = ARTICLE_STRING_DESCRIPTOR,
+    parameters = emptyList(),
+    filters = listOf(string("ArticleArgs(articleId=")),
+    custom = { method, _ ->
+        ", fallbackUrl=" in method.stringLiterals()
+    },
+)
+
+private object ArticleStateManagerBindFingerprint : Fingerprint(
+    definingClass = ARTICLE_ROOT_PACKAGE,
+    filters = listOf(string("load-article"), string("article-content-ready")),
+    custom = { method, _ ->
+        !AccessFlags.STATIC.isSet(method.accessFlags) &&
+            WEBVIEW_DESCRIPTOR in method.parameterTypes.map(CharSequence::toString) &&
+            method.implementation?.instructions?.any { insn ->
+                insn.opcode in setOf(Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL_RANGE) &&
+                    insn.getReference<MethodReference>()?.let { ref ->
+                        ref.definingClass == WEBVIEW_DESCRIPTOR &&
+                            ref.name == "setWebViewClient" &&
+                            ref.parameterTypes.map(CharSequence::toString) == listOf(WEBVIEW_CLIENT_DESCRIPTOR)
+                    } == true
+            } == true
+    },
+)
+
+private object XWebViewClientOnPageFinishedFingerprint : Fingerprint(
+    definingClass = WEBVIEW_PACKAGE,
+    name = "onPageFinished",
+    parameters = listOf(WEBVIEW_DESCRIPTOR, ARTICLE_STRING_DESCRIPTOR),
+    returnType = "V",
+    custom = { method, classDef ->
+        !AccessFlags.STATIC.isSet(method.accessFlags) &&
+            classDef.methods.any { m -> "/i/webview-preload" in m.stringLiterals() }
     },
 )
 
@@ -435,6 +490,186 @@ internal fun patchArticleAutoTranslation() {
 
     // Auto-translate inline Article preview cards (title + previewText) on timeline and chat.
     patchArticlePreviewCards(extensionClass)
+
+    // Translate WebView-fallback articles (SPA preload pool & cold loadUrl) and direct X
+    // Article URLs loaded in X's in-app WebView.
+    patchArticleWebViewTranslation(extensionClass)
+}
+
+private fun patchArticleWebViewTranslation(extensionClass: MutableClass) {
+    val argsMatch = ArticleArgsFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX ArticleArgs model", matches)
+    }
+    val argsClass = mutableClassDefBy(argsMatch.originalClassDef.type)
+    requirePublicClass(argsClass.type)
+    val argsTokens = argsMatch.originalMethod.flattenToStringTokens()
+    val argsIdField = argsTokens.requireFieldAfterLabel(
+        "ArticleArgs(articleId=",
+        ARTICLE_STRING_DESCRIPTOR,
+        "NewX ArticleArgs articleId field",
+    )
+    val argsFallbackUrlField = argsTokens.requireFieldAfterLabel(
+        ", fallbackUrl=",
+        ARTICLE_STRING_DESCRIPTOR,
+        "NewX ArticleArgs fallbackUrl field",
+    )
+    argsClass.requirePublicFields(listOf(argsIdField, argsFallbackUrlField))
+
+    fun readArgsStringBridge(name: String, field: FieldReference) {
+        val bridge = extensionClass.requireBridge(name, ARTICLE_OBJECT_DESCRIPTOR, ARTICLE_STRING_DESCRIPTOR)
+        bridge.patchBridge {
+            val reg = bridge.p0Register
+            checkCast(reg, argsClass.type)
+            iget(reg, reg, field)
+            returnObject(reg)
+        }
+    }
+    readArgsStringBridge("readArticleArgsId", argsIdField)
+    readArgsStringBridge("readArticleArgsFallbackUrl", argsFallbackUrlField)
+
+    val stateMatch = ArticleStateFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX ArticleState model", matches)
+    }
+    val stateClass = mutableClassDefBy(stateMatch.originalClassDef.type)
+    val stateTokens = stateMatch.originalMethod.flattenToStringTokens()
+    val stateWebViewField = stateTokens.requireFieldAfterLabel(
+        "ArticleState(webView=",
+        WEBVIEW_DESCRIPTOR,
+        "NewX ArticleState webView field",
+    )
+    val stateIsLoadingField = stateTokens.requireFieldAfterLabel(
+        ", isLoading=",
+        "Z",
+        "NewX ArticleState isLoading field",
+    )
+    val stateCtor = requireExactlyOne(
+        "NewX ArticleState constructor",
+        stateClass.methods.filter { method ->
+            method.name == "<init>" &&
+                method.parameterTypes.map(CharSequence::toString) == listOf(WEBVIEW_DESCRIPTOR, "Z", "Z")
+        },
+    )
+    val stateCtorFields = resolveConstructorParameterFields(stateCtor, stateClass.type)
+    val stateWebViewParamIndex = requireExactlyOne(
+        "NewX ArticleState webView ctor param",
+        stateCtorFields.withIndex().filter { it.value.toString() == stateWebViewField.toString() },
+    ).index
+    val stateIsLoadingParamIndex = requireExactlyOne(
+        "NewX ArticleState isLoading ctor param",
+        stateCtorFields.withIndex().filter { it.value.toString() == stateIsLoadingField.toString() },
+    ).index
+    val webViewParamReg = stateCtor.articleParameterRegister(stateWebViewParamIndex)
+    val isLoadingParamReg = stateCtor.articleParameterRegister(stateIsLoadingParamIndex)
+    val stateReturnIndices = stateCtor.instructions.withIndex()
+        .filter { (_, ins) -> ins.opcode == Opcode.RETURN_VOID }
+        .map { it.index }
+        .asReversed()
+    for (returnIdx in stateReturnIndices) {
+        stateCtor.insertHook(index = returnIdx, relocateBranchTargets = true) {
+            val wvScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+            val loadingScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+            move(wvScratch, webViewParamReg, WEBVIEW_DESCRIPTOR)
+            move(loadingScratch, isLoadingParamReg, "Z")
+            invokeStatic(
+                methodReference(
+                    "$ARTICLE_TRANSLATOR_DESCRIPTOR->onArticleWebViewState(" +
+                        "${WEBVIEW_DESCRIPTOR}Z)V",
+                ),
+                wvScratch,
+                loadingScratch,
+            )
+        }
+    }
+
+    val bindMatch = ArticleStateManagerBindFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX ArticleStateManager bind method", matches)
+    }
+    val managerClass = mutableClassDefBy(bindMatch.originalClassDef.type)
+    val managerInstanceFields = managerClass.fields.filter { !AccessFlags.STATIC.isSet(it.accessFlags) }
+    val managerArgsField = requireExactlyOne(
+        "NewX ArticleStateManager ArticleArgs field",
+        managerInstanceFields.filter { it.type == argsClass.type },
+    )
+    val managerWebViewField = requireExactlyOne(
+        "NewX ArticleStateManager WebView field",
+        managerInstanceFields.filter { it.type == WEBVIEW_DESCRIPTOR },
+    )
+
+    val bindMethod = bindMatch.method
+    val setClientCall = requireExactlyOne(
+        "NewX ArticleStateManager setWebViewClient call",
+        bindMethod.instructions.withIndex().filter { (_, insn) ->
+            insn.opcode in setOf(Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL_RANGE) &&
+                insn.getReference<MethodReference>()?.let { ref ->
+                    ref.definingClass == WEBVIEW_DESCRIPTOR &&
+                        ref.name == "setWebViewClient" &&
+                        ref.parameterTypes.map(CharSequence::toString) == listOf(WEBVIEW_CLIENT_DESCRIPTOR)
+                } == true
+        },
+    )
+    val boundWvReg = setClientCall.value.registersUsed.firstOrNull()
+        ?: throw PatchException("Missing WebView register in $bindMethod")
+    val managerBindSelfReg = bindMethod.p0Register
+    bindMethod.insertHook(index = setClientCall.index + 1, relocateBranchTargets = true) {
+        val wvScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        val selfScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        val argsScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        move(wvScratch, boundWvReg, WEBVIEW_DESCRIPTOR)
+        move(selfScratch, managerBindSelfReg, managerClass.type)
+        iget(argsScratch, selfScratch, managerArgsField)
+        invokeStatic(
+            methodReference(
+                "$ARTICLE_TRANSLATOR_DESCRIPTOR->onArticleWebViewBound(" +
+                    "$WEBVIEW_DESCRIPTOR$ARTICLE_OBJECT_DESCRIPTOR)V",
+            ),
+            wvScratch,
+            argsScratch,
+        )
+    }
+
+    val releaseMethod = requireExactlyOne(
+        "NewX ArticleStateManager release method",
+        managerClass.methods.filter { method ->
+            !AccessFlags.STATIC.isSet(method.accessFlags) &&
+                method.parameterTypes.isEmpty() &&
+                method.returnType == "V" &&
+                "Releasing WebView back to pool" in method.stringLiterals()
+        },
+    )
+    val managerReleaseSelfReg = releaseMethod.p0Register
+    releaseMethod.insertHook(index = 0, relocateBranchTargets = false) {
+        val selfScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        val wvScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        move(selfScratch, managerReleaseSelfReg, managerClass.type)
+        iget(wvScratch, selfScratch, managerWebViewField)
+        invokeStatic(
+            methodReference(
+                "$ARTICLE_TRANSLATOR_DESCRIPTOR->onArticleWebViewReleased($WEBVIEW_DESCRIPTOR)V",
+            ),
+            wvScratch,
+        )
+    }
+
+    val pageFinishedMatch = XWebViewClientOnPageFinishedFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+        requireExactlyOne("NewX WebViewClient onPageFinished", matches)
+    }
+    val pageFinishedMethod = pageFinishedMatch.method
+    val pageWvReg = pageFinishedMethod.articleParameterRegister(0)
+    val pageUrlReg = pageFinishedMethod.articleParameterRegister(1)
+    pageFinishedMethod.insertHook(index = 0, relocateBranchTargets = false) {
+        val wvScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        val urlScratch = scratchRegister(RegisterLimit.FOUR_BIT)
+        move(wvScratch, pageWvReg, WEBVIEW_DESCRIPTOR)
+        move(urlScratch, pageUrlReg, ARTICLE_STRING_DESCRIPTOR)
+        invokeStatic(
+            methodReference(
+                "$ARTICLE_TRANSLATOR_DESCRIPTOR->onWebViewPageFinished(" +
+                    "$WEBVIEW_DESCRIPTOR$ARTICLE_STRING_DESCRIPTOR)V",
+            ),
+            wvScratch,
+            urlScratch,
+        )
+    }
 }
 
 private data class ResolvedArticleEssentyLifecycle(
