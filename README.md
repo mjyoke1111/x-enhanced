@@ -4,7 +4,7 @@
 
 # X Enhanced
 
-**A production-grade Morphe patch set for X (Twitter).** Tuned for X `12.51.0-prod.01` and Instagram · 205 patches · built on [Piko](https://github.com/crimera/piko) · GPL-3.0
+**A production-grade Morphe patch bundle for X (Twitter) and Instagram.** **227 patches** (`79` NewX for X `12.48.1–12.51.0-prod.01`, `77` legacy Twitter, `73` Instagram) · built on [Piko](https://github.com/crimera/piko) + [MJYOKE X Enhanced](https://github.com/mjyoke1111/mjyoke-morphe-patches) · GPL-3.0
 
 <p>
   <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="https://img.shields.io/github/v/release/mjyoke1111/x-enhanced?style=for-the-badge&label=release&color=22D3EE" alt="Latest release" /></a>
@@ -27,11 +27,10 @@
 
 </div>
 
-## What it is
+## What's Inside
 
-Every patch here is upstream Piko code, compiled with the resolver updates X `12.51.0-prod.01`
-and Instagram need and verified against the stock APK. Nothing is rewritten or rebranded — see
-[`CREDITS.md`](CREDITS.md).
+- **X Enhanced (`NewX`, `79` patches)**: Automatically synced from [`mjyoke1111/mjyoke-morphe-patches`](https://github.com/mjyoke1111/mjyoke-morphe-patches) and verified against stock X `12.51.0-prod.01` across standard, cloned, alternate-branding, and root Mount builds.
+- **Legacy Twitter (`77` patches)** & **Instagram (`73` patches)**: Preserved from upstream Piko with thread-safe MobileConfig caching, bounded LRU caches, and connection lifecycle hardening — see [`CREDITS.md`](CREDITS.md).
 
 ## Install
 
@@ -41,27 +40,26 @@ Tap **Add to Morphe** above, or paste this into **Morphe Manager → Sources →
 github.com/mjyoke1111/x-enhanced
 ```
 
-Use the complete stock APK/APKM, enable the patches you want, then patch and install.
-Full steps: [`docs/INSTALL.md`](docs/INSTALL.md).
+Select the complete stock X APKM (`12.48.1–12.51.0-prod.01`) or supported Instagram APK, enable the patches you want, then patch and install. Full steps: [`docs/INSTALL.md`](docs/INSTALL.md).
 
-## What you get
+## Feature Highlights
 
-- **Timeline** — ads and promos removed, following-only feed, keyword and topic filters
-- **Media** — inline downloads with format picker, GIF remux, gallery cache tools
-- **Translation** — Google, FxTwitter, DeepL, LibreTranslate or your own OpenAI-compatible endpoint
-- **Navigation** — drawer editor, tab customisation, bookmark folders, deep-link routing
-- **Control** — feature-flag switches, vanity and handle tools, exportable settings
-- **Settings screen** inside X, with backup and restore
+- **Instant Translation Engine (`v3.18.0` / `v4.1.0`)**: Scroll-ahead prefetch window (`+30 / -4` across `512` tracked entries), unified mixed-language batching on Google (`clients5` anti-429 multi-host POST) and Bing keyless Edge, **Pre-translate before showing** (`450 ms` background hold, non-blocking on main thread), zero-flash Post Detail, `Application.onCreate` disk-cache + TLS warm-up, and `4,096` / `2,048` / `2 MiB` LRU cache — covering timelines, replies, post details, quoted & nested sub-quotes, fullscreen video captions, DMs, X Articles, Community Notes, bios, and notifications across `113+` searchable languages and `10` providers with clickable `@mention`/`#hashtag`/`$cashtag`/URL re-spanning.
+- **Timeline & Filtering**: Ad/promo/Grok/AI removal, Post Filter v3 (regex, whole word, hashtags, 7 media modes, language & scope filters, rule expiration), verified-account & post-type filters, For You topic filter, pinned home tab restore, and cold-start position persistence.
+- **Media & Video Player**: Inline download button, custom folders & author subfolders, gallery Save redirect, Live/HLS replay downloads, `.m4a` audio extraction, lossless PNG/WebP, animated `.gif`/`.webp` export, native player for video website cards, Force PiP, speed/quality defaults, double-tap block, and fullscreen immersive bars.
+- **Privacy, UI, Updater & Install Modes**: Optional standalone side-by-side Clone (`com.twitter.android.xenhanced`), root Mount support, in-app updater (`Advanced → App updates`) with SHA-256 verification, biometric/PIN App Lock (`FLAG_SECURE`), opt-in withheld bypass relay/proxy, `ScribesWorker` telemetry block, AMOLED/Material You/Dim themes, NavBar/Drawer/Tab editors, client-side bookmark folders, settings search, per-category reset, backup/restore, and sanitized crash logs.
+- **Instagram & Legacy Twitter**: Feed/story/sponsored cleanup, lossless media saving, developer MobileConfig override hub (`DeveloperOptionsItem`), and legacy Twitter `12.19.1` compatibility patches.
 
 Full list: [`PATCHES.md`](PATCHES.md).
 
 ## Performance & Reliability Hardening
 
-- **Instagram hot-path & concurrency fixes**: Cached the reflective `A00(long)` `Method` handle in `DeveloperOptionsItem` and unboxed `paramId` (`Long.toString`) to eliminate per-flag-check reflection and boxing; replaced racy non-volatile `HashMap` fields in `HookFlags` with `volatile ConcurrentHashMap` snapshots plus an empty-map fast path; bounded `CustomFont.drawsTextCache` to `MAX_CACHED_SUBSTITUTIONS` (256) with `volatile` typeface state; capped `InstantsVaultActivity.fetch` reads at 16 MiB; guaranteed `HttpURLConnection.disconnect()`, UTF-8 encoding, and main-thread toasts in `InstaUtils.downloadFile`.
-- **X / Twitter / NewX reliability & hot-path fixes**: Hoisted `Video.RESOLUTION_PATTERN` with null checks; moved `TweetInfoAPI.fetchStatusById` HTTP I/O off the global lock with a 256-entry bounded LRU cache and bounded interrupt-safe waits; added connect/read timeouts, UTF-8 decoding, try-with-resources stream closing, and `finally { disconnect(); }` in `FxTwitterTranslate`, `GTranslate`, `GTranslateV2`, `ReaderModeFragment`, and `ReaderModeUtils`; marked `UpdateFont` typefaces and `FxTwitterTranslate.PROVIDER_NAME` `volatile`; hardened `CustomCrashHandler` and `NewXCrashHandler` against re-entrancy, `Throwable` failures, and null/self handlers.
-- **Verified benchmarks & JUnit tests** (**18 / 18** passing):
-  - Instagram MobileConfig `DeveloperOptionsItem` resolution (200k lookups): **83.77 ms → 33.73 ms (2.48x)**
-  - Twitter `Video.parseResolution` (200k lookups): **113.26 ms → 45.91 ms (2.47x)**
+- **NewX `v4.0–v4.1` hardening & benchmarks**: `ReflectionCache` (**7.9×** hit / **10.3×** miss across `200k` lookups), `DiagnosticRedactor.sanitize` (**36.9×** across `50k` calls), Google `clients5` `Semaphore(4)` cooldown circuit breaker with Bing failover, `TranslationHttp.prewarmConnection` keep-alive TLS pooling, and binary disk LRU cache (`4,096` memory / `2,048` disk / `2 MiB`). **649 / 649** NewX JUnit tests and 4-mode `validate = true` Morphe Patcher verification pass on stock X `12.51.0-prod.01` (`main` `73/73`, `clone-xenhanced` `75/75`, `alt` `2/2`, `mount` `72/72`; `1,094/1,094` ARSC strings).
+- **Instagram hot-path & concurrency fixes**: Cached the reflective `A00(long)` `Method` handle in `DeveloperOptionsItem` and unboxed `paramId` (`Long.toString`); replaced racy non-volatile `HashMap` fields in `HookFlags` with `volatile ConcurrentHashMap` snapshots plus an empty-map fast path; bounded `CustomFont.drawsTextCache` to `256` entries; capped `InstantsVaultActivity.fetch` reads at `16 MiB`; guaranteed `HttpURLConnection.disconnect()`, UTF-8 encoding, and main-thread toasts in `InstaUtils.downloadFile`.
+- **Legacy Twitter reliability & hot-path fixes**: Hoisted `Video.RESOLUTION_PATTERN` with null checks; moved `TweetInfoAPI.fetchStatusById` HTTP I/O off the global lock with a `256`-entry bounded LRU cache; added timeouts, UTF-8 decoding, try-with-resources closing, and `finally { disconnect(); }` in `FxTwitterTranslate`, `GTranslate`, `GTranslateV2`, `ReaderModeFragment`, and `ReaderModeUtils`; hardened `CustomCrashHandler` and `NewXCrashHandler`.
+- **Additional verified benchmarks**:
+  - Instagram MobileConfig `DeveloperOptionsItem` resolution (`200k` lookups): **83.77 ms → 33.73 ms (2.48×)**
+  - Legacy Twitter `Video.parseResolution` (`200k` lookups): **113.26 ms → 45.91 ms (2.47×)**
 
 ## Stock-first
 
@@ -69,7 +67,7 @@ Nothing changes until you switch it on, and every toggle reverts without reinsta
 
 ## Documentation
 
-[Patch catalog](PATCHES.md) · [Changelog](CHANGELOG.md) · [Credits](CREDITS.md) ·
+[Install](docs/INSTALL.md) · [Patch catalog](PATCHES.md) · [Verification](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md) · [Credits](CREDITS.md) ·
 [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/mjyoke1111/x-enhanced/issues)
 
 ## Patch catalog
