@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { callChatText } from "./llm-client.mjs";
+
 const INPUT_ROOT = resolve(process.env.QA_ARTIFACTS_DIR ?? "e2e-cloud/out");
 const OUT_DIR = resolve(process.env.TRIAGE_OUT_DIR ?? join(INPUT_ROOT, "triaged"));
 mkdirSync(OUT_DIR, { recursive: true });
@@ -66,44 +68,19 @@ function collectPlaywrightReplaySummary(reportJsonPath) {
 }
 
 async function judgeWithOptionalLlm(findings) {
-  const key =
-    process.env.QA_LLM_API_KEY ||
-    process.env.OPENAI_API_KEY ||
-    process.env.OPENROUTER_API_KEY ||
-    process.env.GITHUB_TOKEN ||
-    "";
-  if (!key || findings.length === 0) return { usedLlm: false, notes: null };
-  const baseUrl = (process.env.QA_LLM_BASE_URL || "https://models.github.ai/inference").replace(/\/$/, "");
-  const model = process.env.QA_LLM_MODEL || "openai/gpt-4o-mini";
-  try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 450,
-        temperature: 0.1,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a senior QA Judge reviewing findings from autonomous end-user tests. Write 3-6 concise bullet points summarizing root themes, prioritizing cross-surface mismatches, accessibility blockers, and user journey failures.",
-          },
-          { role: "user", content: JSON.stringify(findings.slice(0, 30)) },
-        ],
-      }),
-      signal: AbortSignal.timeout(25_000),
-    });
-    if (!res.ok) return { usedLlm: false, notes: `Judge LLM HTTP ${res.status}` };
-    const parsed = await res.json();
-    return { usedLlm: true, notes: parsed?.choices?.[0]?.message?.content?.trim() || null };
-  } catch (err) {
-    return { usedLlm: false, notes: `Judge LLM error: ${err?.message || String(err)}` };
-  }
+  if (findings.length === 0) return { usedLlm: false, provider: "none", model: null, notes: null };
+  const compact = findings.slice(0, 20).map((f) => ({
+    surface: f.surface,
+    severity: f.severity,
+    title: String(f.title || "").slice(0, 120),
+    details: String(f.details || "").slice(0, 180),
+  }));
+  return await callChatText({
+    systemPrompt:
+      "You are a senior QA Judge reviewing triaged findings from autonomous end-user tests. Write 3-5 concise bullet points summarizing root themes across web UX/a11y, relay cross-surface parity, and CLI consumer journeys.",
+    userText: JSON.stringify(compact),
+    maxTokens: 400,
+  });
 }
 
 async function main() {
@@ -139,11 +116,14 @@ async function main() {
       available: true,
       baseUrl: webAgent?.baseUrl,
       runMode: webAgent?.runMode,
+      llmProvider: webAgent?.llmProvider || "unknown",
+      llmModel: webAgent?.llmModel || null,
       personasCount: personas.length,
-      llmStatuses: personas.map((p) => `${p.persona}:${p.llmStatus}`),
+      totalTurnsExecuted: personas.reduce((acc, p) => acc + (p.turnsExecuted || 0), 0),
+      llmStatuses: personas.map((p) => `${p.persona}:${p.llmStatus}(${p.turnsExecuted || 0}t)`),
     };
     for (const p of personas) {
-      if (p.llmStatus !== "ok") {
+      if (p.llmStatus !== "ok" && p.llmStatus !== "disabled") {
         rawFindings.push({
           surface: "web-autonomous-agent",
           severity: "medium",
@@ -151,7 +131,7 @@ async function main() {
           title: `[${p.persona}] LLM explorer status: ${p.llmStatus}`,
           details: p.confusionReason || "LLM endpoint unavailable during exploration",
         });
-      } else if (!p.goalCompleted) {
+      } else if (p.llmStatus === "ok" && !p.goalCompleted) {
         rawFindings.push({
           surface: "web-autonomous-agent",
           severity: "high",
@@ -279,7 +259,8 @@ async function main() {
   }
 
   if (judgeNotes.notes) {
-    lines.push("### Judge Summary", "", judgeNotes.notes, "");
+    const label = judgeNotes.usedLlm ? ` (${judgeNotes.provider}/${judgeNotes.model})` : "";
+    lines.push(`### Judge Summary${label}`, "", judgeNotes.notes, "");
   }
 
   if (missingSurfaces.length > 0) {

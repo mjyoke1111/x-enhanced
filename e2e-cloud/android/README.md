@@ -1,6 +1,6 @@
 # Cloud Android Emulator End-User QA
 
-This directory drives real patched X Enhanced APKs (`com.twitter.android.xenhanced` Clone and `com.twitter.android` Standard) on GitHub Actions KVM Android emulators (`ubuntu-latest` + `reactivecircus/android-emulator-runner@v2`, API 34 `x86_64`) using `callstack/agent-device` and `adb`.
+This directory drives real patched X Enhanced APKs (`com.twitter.android.xenhanced` Clone and `com.twitter.android` Standard) on GitHub Actions KVM Android emulators (`ubuntu-latest` + `reactivecircus/android-emulator-runner@v2`, API 34 `x86_64`) using `callstack/agent-device`, `mobile-dev-inc/maestro` (`maestro-smoke.yaml`), and `adb`.
 
 ## Why emulator execution requires repository secrets
 

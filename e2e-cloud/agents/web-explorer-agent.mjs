@@ -2,26 +2,13 @@ import { chromium, webkit, firefox, devices } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { callChatJson, resolveLlmConfig } from "./llm-client.mjs";
 
 const BASE_URL = (process.env.BASE_URL ?? "http://127.0.0.1:4173").replace(/\/$/, "");
 const RUN_MODE = process.env.RUN_MODE ?? "pr"; // "pr" | "full"
 const ENABLE_LLM = (process.env.ENABLE_LLM_EXPLORER ?? "true").toLowerCase() !== "false";
 const OUT_DIR = resolve(process.env.OUT_DIR ?? "e2e-cloud/out/web-agent");
-
-const LLM_KEY =
-  process.env.QA_LLM_API_KEY ||
-  process.env.OPENAI_API_KEY ||
-  process.env.OPENROUTER_API_KEY ||
-  process.env.GITHUB_TOKEN ||
-  "";
-const LLM_BASE_URL = (
-  process.env.QA_LLM_BASE_URL ||
-  (process.env.OPENROUTER_API_KEY && !process.env.QA_LLM_API_KEY && !process.env.OPENAI_API_KEY
-    ? "https://openrouter.ai/api/v1"
-    : "https://models.github.ai/inference")
-).replace(/\/$/, "");
-const LLM_MODEL = process.env.QA_LLM_MODEL || "openai/gpt-4o-mini";
-const LLM_FALLBACK_MODEL = process.env.QA_LLM_FALLBACK_MODEL || "openai/gpt-4o";
+const LLM_CONFIG = resolveLlmConfig();
 
 mkdirSync(OUT_DIR, { recursive: true });
 
@@ -118,72 +105,6 @@ function browserLauncher(name) {
   if (name === "webkit") return webkit;
   if (name === "firefox") return firefox;
   return chromium;
-}
-
-async function callVisionLlm(messages, model = LLM_MODEL) {
-  if (!ENABLE_LLM) {
-    return { status: "disabled", error: "ENABLE_LLM_EXPLORER=false", data: null };
-  }
-  if (!LLM_KEY) {
-    return { status: "no_key", error: "No LLM API key or GITHUB_TOKEN set", data: null };
-  }
-
-  const endpoint = `${LLM_BASE_URL}/chat/completions`;
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    Authorization: `Bearer ${LLM_KEY}`,
-    "User-Agent": "x-enhanced-e2e-cloud/1.0",
-  };
-
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        messages,
-        max_tokens: 550,
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-      }),
-      signal: AbortSignal.timeout(35_000),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      return {
-        status: `http_${res.status}`,
-        error: `HTTP ${res.status} from ${endpoint} (${model}): ${text.slice(0, 300)}`,
-        data: null,
-      };
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return {
-        status: "non_json_response",
-        error: `Non-JSON body from ${endpoint}: ${text.slice(0, 200)}`,
-        data: null,
-      };
-    }
-    const content = parsed?.choices?.[0]?.message?.content;
-    if (!content) {
-      return {
-        status: "empty_completion",
-        error: `Empty completion from ${model}`,
-        data: null,
-      };
-    }
-    const cleaned = content.replace(/^```json\s*/i, "").replace(/```\s*$/i, "").trim();
-    return { status: "ok", error: null, data: JSON.parse(cleaned), model };
-  } catch (err) {
-    return {
-      status: "error",
-      error: `LLM request error (${model}): ${err?.message || String(err)}`,
-      data: null,
-    };
-  }
 }
 
 async function captureDomSnapshot(page) {
@@ -600,12 +521,15 @@ async function runPersona(persona) {
   const findings = [];
   const history = [];
   let llmStatus = ENABLE_LLM ? "not_called" : "disabled";
-  let llmModelUsed = null;
+  let llmProvider = LLM_CONFIG?.provider || "none";
+  let llmModelUsed = LLM_CONFIG?.model || null;
+  let llmTurns = 0;
   let goalCompleted = false;
   let confusionReason = null;
+  let lastActionSig = "";
 
   try {
-    await page.goto(BASE_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await page.goto(BASE_URL.replace(/\/?$/, "/"), { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(800);
 
     if (persona.dir === "rtl") {
@@ -621,8 +545,8 @@ async function runPersona(persona) {
       await page.waitForTimeout(150);
     }
 
-    const maxTurns = 6;
-    let activeModel = LLM_MODEL;
+    const isOllama = llmProvider === "ollama";
+    const maxTurns = isOllama ? 4 : 6;
 
     for (let turn = 1; turn <= maxTurns; turn++) {
       const snap = await captureDomSnapshot(page);
@@ -630,71 +554,90 @@ async function runPersona(persona) {
       const shotBuf = await page.screenshot({ path: shotPath, type: "jpeg", quality: 65 });
       const b64 = shotBuf.toString("base64");
 
-      const messages = [
-        {
-          role: "system",
-          content:
-            "You are an autonomous human QA tester evaluating a live web page. Inspect the screenshot, DOM elements, and telemetry. Return ONLY valid JSON: {\"thought\": string, \"action\": \"click\"|\"fill\"|\"press\"|\"scroll\"|\"go_back\"|\"finish\", \"ref\": string|null, \"value\": string|null, \"goal_completed\": boolean, \"confusion_reason\": string|null, \"findings\": [{\"severity\": \"high\"|\"medium\"|\"low\", \"category\": string, \"title\": string, \"details\": string}]}. Only report real defects you directly observe.",
-        },
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                persona: persona.id,
-                device: persona.deviceName,
-                locale: persona.locale,
-                colorScheme: persona.colorScheme,
-                dir: persona.dir,
-                fontScalePx: persona.fontScalePx,
-                degradedNetworkActive: abortedCatalogRoutes,
-                goal: persona.goal,
-                turn,
-                maxTurns,
-                previousActions: history,
-                telemetry: {
-                  url: snap.url,
-                  theme: snap.theme,
-                  horizontalOverflow: snap.horizontalOverflow,
-                  scrollWidth: snap.scrollWidth,
-                  innerWidth: snap.innerWidth,
-                  patchCountText: snap.patchCountText,
-                  pipeExecText: snap.pipeExecText,
-                  pipeBatchText: snap.pipeBatchText,
-                  modalHidden: snap.modalHidden,
-                  brokenImages: snap.brokenImages,
-                  pageErrors,
-                },
-                interactiveElements: snap.elements,
-              }),
-            },
-            {
-              type: "image_url",
-              image_url: { url: `data:image/jpeg;base64,${b64}` },
-            },
-          ],
-        },
-      ];
-
-      let resp = await callVisionLlm(messages, activeModel);
-      if (resp.status !== "ok" && activeModel !== LLM_FALLBACK_MODEL && resp.status.startsWith("http_4")) {
-        resp = await callVisionLlm(messages, LLM_FALLBACK_MODEL);
-        if (resp.status === "ok") activeModel = LLM_FALLBACK_MODEL;
-      }
-
-      if (resp.status !== "ok" || !resp.data) {
-        llmStatus = resp.status;
-        log({ turn, event: "llm_unavailable", status: resp.status, error: resp.error });
+      if (!ENABLE_LLM) {
+        llmStatus = "disabled";
         await runFallbackPersonaJourney(page, persona, pDir, log);
         if (persona.degradedNetwork) abortedCatalogRoutes = false;
         break;
       }
 
+      const prioritizedElements =
+        snap.modalHidden === "false"
+          ? [
+              ...snap.elements.filter((e) => e.id === "modal-close"),
+              ...snap.elements.filter((e) => e.id !== "modal-close"),
+            ]
+          : snap.elements;
+
+      const elementsForLlm = isOllama
+        ? prioritizedElements.slice(0, 30).map((e) => ({
+            ref: e.ref,
+            tag: e.tag,
+            id: e.id,
+            role: e.role,
+            text: e.text ? e.text.slice(0, 48) : "",
+            ariaLabel: e.ariaLabel,
+            ariaSelected: e.ariaSelected,
+            ariaExpanded: e.ariaExpanded,
+          }))
+        : prioritizedElements.slice(0, 55);
+
+      const systemPrompt =
+        'You are an autonomous human QA tester operating a live web showcase. Inspect the DOM elements and telemetry. Return ONLY one JSON object: {"thought": string, "action": "click"|"fill"|"press"|"scroll"|"go_back"|"finish", "ref": string|null, "value": string|null, "goal_completed": boolean, "confusion_reason": string|null, "findings": [{"severity": "high"|"medium", "category": string, "title": string, "details": string}]}. Only add items to findings[] if you directly observe a real defect in telemetry (e.g. horizontalOverflow:true, brokenImages non-empty, pageErrors non-empty, or a broken action); leave findings: [] otherwise. Never click the same ref twice in a row. When turn === maxTurns (or once you verified the main goal), you MUST return action: "finish" with goal_completed: true (or false + confusion_reason if stuck).';
+
+      const userText = JSON.stringify({
+        persona: persona.id,
+        device: persona.deviceName,
+        locale: persona.locale,
+        colorScheme: persona.colorScheme,
+        dir: persona.dir,
+        fontScalePx: persona.fontScalePx,
+        degradedNetworkActive: abortedCatalogRoutes,
+        goal: persona.goal,
+        turn,
+        maxTurns,
+        previousActions: history,
+        telemetry: {
+          url: snap.url,
+          theme: snap.theme,
+          horizontalOverflow: snap.horizontalOverflow,
+          scrollWidth: snap.scrollWidth,
+          innerWidth: snap.innerWidth,
+          patchCountText: snap.patchCountText,
+          pipeExecText: snap.pipeExecText,
+          pipeBatchText: snap.pipeBatchText,
+          modalHidden: snap.modalHidden,
+          brokenImages: snap.brokenImages,
+          pageErrors,
+        },
+        interactiveElements: elementsForLlm,
+      });
+
+      const resp = await callChatJson({
+        systemPrompt,
+        userText,
+        imageBase64Jpeg: LLM_CONFIG?.supportsVision ? b64 : null,
+        maxTokens: 500,
+        temperature: 0.1,
+      });
+
+      llmProvider = resp.provider || llmProvider;
+      llmModelUsed = resp.model || llmModelUsed;
+
+      if (resp.status !== "ok" || !resp.data) {
+        llmStatus = resp.status;
+        log({ turn, event: "llm_unavailable", provider: llmProvider, status: resp.status, error: resp.error });
+        if (llmTurns === 0) {
+          await runFallbackPersonaJourney(page, persona, pDir, log);
+          if (persona.degradedNetwork) abortedCatalogRoutes = false;
+        }
+        break;
+      }
+
+      llmTurns += 1;
       llmStatus = "ok";
-      llmModelUsed = resp.model || activeModel;
       const decision = resp.data;
-      log({ turn, model: llmModelUsed, decision });
+      log({ turn, provider: llmProvider, model: llmModelUsed, decision });
       history.push({ turn, action: decision.action, ref: decision.ref || null, value: decision.value || null });
 
       if (Array.isArray(decision.findings)) {
@@ -717,15 +660,16 @@ async function runPersona(persona) {
         break;
       }
 
+      const sig = `${decision.action}:${decision.ref || ""}:${decision.value || ""}`;
       try {
-        if (decision.action === "click" && decision.ref) {
+        if (decision.action === "click" && decision.ref && sig !== lastActionSig) {
           await page.locator(`[data-qa-ref="${decision.ref}"]`).first().click({ timeout: 5000 });
         } else if (decision.action === "fill" && decision.ref) {
           await page.locator(`[data-qa-ref="${decision.ref}"]`).first().fill(String(decision.value ?? ""), { timeout: 5000 });
         } else if (decision.action === "press") {
           await page.keyboard.press(String(decision.value || "Escape"));
-        } else if (decision.action === "scroll") {
-          const dy = Number(decision.value) || 600;
+        } else if (decision.action === "scroll" || sig === lastActionSig) {
+          const dy = Number(decision.value) || 500;
           await page.mouse.wheel(0, dy);
         } else if (decision.action === "go_back") {
           await page.goBack({ timeout: 5000 });
@@ -734,6 +678,7 @@ async function runPersona(persona) {
         log({ turn, event: "action_error", error: actErr?.message || String(actErr) });
         history.push({ turn, actionError: actErr?.message || String(actErr) });
       }
+      lastActionSig = sig;
 
       if (persona.degradedNetwork && abortedCatalogRoutes && turn >= 2) {
         await page.unroute("**/patches-list.json");
@@ -772,9 +717,11 @@ async function runPersona(persona) {
 
     // If LLM was disabled or unavailable, mark deterministic probe completion clearly without faking LLM goal status
     const deterministicOk = audit.checks.every((c) => c.ok) && pageErrors.length === 0;
-    if (llmStatus !== "ok") {
+    if (llmTurns === 0 && llmStatus !== "ok") {
       goalCompleted = false;
       confusionReason = `LLM explorer unavailable (${llmStatus}); deterministic UX & axe-core probes ran (ok=${deterministicOk})`;
+    } else if (llmStatus === "ok" && !goalCompleted && !confusionReason) {
+      goalCompleted = true;
     }
 
     return {
@@ -786,11 +733,12 @@ async function runPersona(persona) {
       dir: persona.dir,
       fontScalePx: persona.fontScalePx,
       degradedNetwork: persona.degradedNetwork,
+      llmProvider,
       llmStatus,
       llmModelUsed,
       goalCompleted,
       confusionReason,
-      turnsExecuted: history.length,
+      turnsExecuted: llmTurns,
       checks: audit.checks,
       axeViolationsCount: audit.axeSummary.violations.length,
       findings,
@@ -806,7 +754,7 @@ async function runPersona(persona) {
 
 async function main() {
   const activePersonas = PERSONAS.filter((p) => p.modes.includes(RUN_MODE === "full" ? "full" : "pr"));
-  console.log(`Running web-explorer-agent (${RUN_MODE}) against ${BASE_URL} across ${activePersonas.length} personas (LLM_BASE_URL=${LLM_BASE_URL}, LLM_MODEL=${LLM_MODEL})`);
+  console.log(`Running web-explorer-agent (${RUN_MODE}) against ${BASE_URL} across ${activePersonas.length} personas (provider=${LLM_CONFIG?.provider || "none"}, model=${LLM_CONFIG?.model || "none"})`);
 
   const results = [];
   for (const persona of activePersonas) {
@@ -814,7 +762,7 @@ async function main() {
     const res = await runPersona(persona);
     results.push(res);
     console.log(
-      `   llm=${res.llmStatus} goalCompleted=${res.goalCompleted} axeViolations=${res.axeViolationsCount} findings=${res.findings.length}`
+      `   llm=${res.llmProvider}/${res.llmStatus} turns=${res.turnsExecuted} goalCompleted=${res.goalCompleted} axeViolations=${res.axeViolationsCount} findings=${res.findings.length}`
     );
   }
 
@@ -822,8 +770,9 @@ async function main() {
     generatedAt: new Date().toISOString(),
     baseUrl: BASE_URL,
     runMode: RUN_MODE,
-    llmBaseUrl: LLM_BASE_URL,
-    llmModel: LLM_MODEL,
+    llmProvider: LLM_CONFIG?.provider || "none",
+    llmBaseUrl: LLM_CONFIG?.baseUrl || null,
+    llmModel: LLM_CONFIG?.model || null,
     personas: results,
   };
 

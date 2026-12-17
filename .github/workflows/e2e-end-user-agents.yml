@@ -61,6 +61,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99qa-retries >/dev/null
           if [ -n "$INPUT_URL" ]; then
             echo "base_url=${INPUT_URL%/}" >> "$GITHUB_OUTPUT"
             echo "Using explicit target_url=${INPUT_URL%/}"
@@ -98,7 +99,7 @@ jobs:
   web-autonomous-agent:
     name: Web Autonomous Agent & WCAG 2.1 AA Audit
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -116,8 +117,10 @@ jobs:
           INPUT_URL: ${{ inputs.target_url }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_MODE: ${{ inputs.run_mode }}
+          DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
+          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99qa-retries >/dev/null
           MODE="${INPUT_MODE:-pr}"
           if [ "$EVENT_NAME" = "schedule" ]; then
             MODE="full"
@@ -149,16 +152,56 @@ jobs:
             done
           fi
 
+      - name: Cache Ollama model (zero-secret cloud LLM fallback)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-linux-qwen2.5-3b-v1
+
+      - name: Start Cloud-Runner Ollama (when no BYOK LLM secret is set)
+        env:
+          QA_LLM_API_KEY: ${{ secrets.QA_LLM_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${QA_LLM_API_KEY}${OPENAI_API_KEY}${OPENROUTER_API_KEY}${GEMINI_API_KEY}" ]; then
+            echo "BYOK LLM secret detected; skipping cloud-runner Ollama."
+            exit 0
+          fi
+          curl -fsSL --retry 4 --retry-delay 3 --retry-all-errors https://ollama.com/install.sh -o /tmp/ollama-install.sh
+          sh /tmp/ollama-install.sh
+          sudo systemctl stop ollama 2>/dev/null || true
+          export OLLAMA_HOST=127.0.0.1:11434
+          export OLLAMA_MODELS="$HOME/.ollama/models"
+          export OLLAMA_NUM_GPU=0
+          export OLLAMA_MAX_LOADED_MODELS=1
+          export OLLAMA_NUM_PARALLEL=1
+          export OLLAMA_CONTEXT_LENGTH=4096
+          nohup ollama serve >/tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then break; fi
+            sleep 1
+          done
+          for attempt in 1 2 3; do
+            if ollama pull qwen2.5:3b; then break; fi
+            echo "ollama pull attempt ${attempt} failed; retrying..."
+            sleep 3
+          done
+          echo "OLLAMA_BASE_URL=http://127.0.0.1:11434/v1" >> "$GITHUB_ENV"
+          echo "OLLAMA_MODEL=qwen2.5:3b" >> "$GITHUB_ENV"
+
       - name: Run autonomous explorer agent and UX/a11y probes
         id: explore
         env:
           BASE_URL: ${{ steps.setup.outputs.base_url }}
           RUN_MODE: ${{ steps.setup.outputs.run_mode }}
           ENABLE_LLM_EXPLORER: ${{ (github.event_name != 'workflow_dispatch' || inputs.enable_llm_explorer) && 'true' || 'false' }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           QA_LLM_API_KEY: ${{ secrets.QA_LLM_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           QA_LLM_BASE_URL: ${{ vars.QA_LLM_BASE_URL }}
           QA_LLM_MODEL: ${{ vars.QA_LLM_MODEL }}
           OUT_DIR: e2e-cloud/out/web-agent
@@ -280,7 +323,7 @@ jobs:
       - morphe-bundle-cli-journey
     if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -297,16 +340,56 @@ jobs:
         with:
           path: collected-artifacts
 
+      - name: Cache Ollama model (zero-secret cloud LLM fallback)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-linux-qwen2.5-3b-v1
+
+      - name: Start Cloud-Runner Ollama (when no BYOK LLM secret is set)
+        env:
+          QA_LLM_API_KEY: ${{ secrets.QA_LLM_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${QA_LLM_API_KEY}${OPENAI_API_KEY}${OPENROUTER_API_KEY}${GEMINI_API_KEY}" ]; then
+            echo "BYOK LLM secret detected; skipping cloud-runner Ollama."
+            exit 0
+          fi
+          curl -fsSL --retry 4 --retry-delay 3 --retry-all-errors https://ollama.com/install.sh -o /tmp/ollama-install.sh
+          sh /tmp/ollama-install.sh
+          sudo systemctl stop ollama 2>/dev/null || true
+          export OLLAMA_HOST=127.0.0.1:11434
+          export OLLAMA_MODELS="$HOME/.ollama/models"
+          export OLLAMA_NUM_GPU=0
+          export OLLAMA_MAX_LOADED_MODELS=1
+          export OLLAMA_NUM_PARALLEL=1
+          export OLLAMA_CONTEXT_LENGTH=4096
+          nohup ollama serve >/tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then break; fi
+            sleep 1
+          done
+          for attempt in 1 2 3; do
+            if ollama pull qwen2.5:3b; then break; fi
+            echo "ollama pull attempt ${attempt} failed; retrying..."
+            sleep 3
+          done
+          echo "OLLAMA_BASE_URL=http://127.0.0.1:11434/v1" >> "$GITHUB_ENV"
+          echo "OLLAMA_MODEL=qwen2.5:3b" >> "$GITHUB_ENV"
+
       - name: Run Judge Triage & Enforce End-User Quality Gate
         id: judge
         continue-on-error: true
         env:
           QA_ARTIFACTS_DIR: collected-artifacts
           TRIAGE_OUT_DIR: e2e-cloud/out/triaged
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           QA_LLM_API_KEY: ${{ secrets.QA_LLM_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           QA_LLM_BASE_URL: ${{ vars.QA_LLM_BASE_URL }}
           QA_LLM_MODEL: ${{ vars.QA_LLM_MODEL }}
         run: node e2e-cloud/agents/triage-judge.mjs
