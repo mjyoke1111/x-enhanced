@@ -5,12 +5,12 @@ test.use({
   ...devices["Pixel 7"],
   locale: "es-ES",
   colorScheme: "light",
-  baseURL: process.env.BASE_URL ?? "http://127.0.0.1:4173",
 });
 
-test("mobile-light-theme-user: checks mobile drawer, patch search, light theme persistence, and overflow", async ({ page }) => {
+test("mobile-light-theme-user: checks mobile drawer, patch search, light theme persistence, and overflow", async ({ page, baseURL }) => {
+  const siteUrl = (baseURL || process.env.BASE_URL || "http://127.0.0.1:4173").replace(/\/?$/, "/");
   await test.step("s1: Open showcase on Pixel 7 and verify zero horizontal overflow", async () => {
-    await page.goto("/");
+    await page.goto(siteUrl);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);

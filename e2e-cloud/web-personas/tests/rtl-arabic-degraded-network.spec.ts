@@ -5,10 +5,10 @@ test.use({
   ...devices["iPhone 13"],
   locale: "ar-SA",
   colorScheme: "dark",
-  baseURL: process.env.BASE_URL ?? "http://127.0.0.1:4173",
 });
 
-test("rtl-arabic-degraded-network: handles catalog fetch failure gracefully in RTL and supports back/forward", async ({ page }) => {
+test("rtl-arabic-degraded-network: handles catalog fetch failure gracefully in RTL and supports back/forward", async ({ page, baseURL }) => {
+  const siteUrl = (baseURL || process.env.BASE_URL || "http://127.0.0.1:4173").replace(/\/?$/, "/");
   const pageErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(String(err)));
 
@@ -16,7 +16,7 @@ test("rtl-arabic-degraded-network: handles catalog fetch failure gracefully in R
     await page.route("**/patches-list.json", (route) => route.abort("failed"));
     await page.route("**/patches-bundle.json", (route) => route.abort("failed"));
 
-    await page.goto("/");
+    await page.goto(siteUrl);
     await page.evaluate(() => {
       document.documentElement.dir = "rtl";
       document.documentElement.lang = "ar";
@@ -41,9 +41,9 @@ test("rtl-arabic-degraded-network: handles catalog fetch failure gracefully in R
     await expect(page.locator("#patch-count")).toContainText("Showing 79 of 79 patches", { timeout: 15000 });
 
     await expect(page.locator("#nav-toggle")).toBeVisible();
-    await page.goto("/#patches");
+    await page.goto(`${siteUrl}#patches`);
     await expect(page).toHaveURL(/#patches$/);
-    await page.goto("/#install");
+    await page.goto(`${siteUrl}#install`);
     await expect(page).toHaveURL(/#install$/);
 
     await page.goBack();

@@ -6,10 +6,10 @@ test.use({
   viewport: { width: 1440, height: 900 },
   locale: "en-US",
   colorScheme: "dark",
-  baseURL: process.env.BASE_URL ?? "http://127.0.0.1:4173",
 });
 
-test("desktop-first-time-user: explores translation stage, patch catalog, poster modal, and install flow", async ({ page }) => {
+test("desktop-first-time-user: explores translation stage, patch catalog, poster modal, and install flow", async ({ page, baseURL }) => {
+  const siteUrl = (baseURL || process.env.BASE_URL || "http://127.0.0.1:4173").replace(/\/?$/, "/");
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(String(err)));
@@ -18,7 +18,7 @@ test("desktop-first-time-user: explores translation stage, patch catalog, poster
   });
 
   await test.step("s1: Open showcase and verify hero, CTA, and brand images", async () => {
-    await page.goto("/");
+    await page.goto(siteUrl);
     await expect(page).toHaveTitle(/X Enhanced/);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 

@@ -5,12 +5,12 @@ test.use({
   ...devices["iPhone SE"],
   locale: "en-US",
   reducedMotion: "reduce",
-  baseURL: process.env.BASE_URL ?? "http://127.0.0.1:4173",
 });
 
-test("small-phone-a11y-keyboard: verifies large-text layout, tablist arrow keys, and modal focus management", async ({ page }) => {
+test("small-phone-a11y-keyboard: verifies large-text layout, tablist arrow keys, and modal focus management", async ({ page, baseURL }) => {
+  const siteUrl = (baseURL || process.env.BASE_URL || "http://127.0.0.1:4173").replace(/\/?$/, "/");
   await test.step("s1: Render showcase at 200% root font size on iPhone SE without horizontal overflow", async () => {
-    await page.goto("/");
+    await page.goto(siteUrl);
     await expect(page.locator("#patch-count")).toContainText("of 79 patches", { timeout: 15000 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = "32px";
