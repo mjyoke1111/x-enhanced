@@ -1,5 +1,6 @@
 package app.crimera.patches.newx.misc.canonicalurls
 
+import app.crimera.patches.newx.utils.NewXUrlEntityFingerprint
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.models.resolvedNewXPostModels
@@ -69,14 +70,6 @@ private const val TEXT_ENTITY_URL_FIELD_FILTER_INDEX = 5
 private const val RICH_TEXT_DISPLAY_URL_FIELD_FILTER_INDEX = 2
 private const val PROFILE_LINK_DISPLAY_URL_FIELD_FILTER_INDEX = 0
 private const val PROFILE_LINK_OPEN_URL_FIELD_FILTER_INDEX = 1
-
-private object UrlEntityModelFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/text/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("UrlEntity(displayUrl=")),
-)
 
 private object MentionEntityModelFingerprint : Fingerprint(
     definingClass = "Lcom/x/models/text/",
@@ -154,7 +147,7 @@ val newXCanonicalUrlsPatch =
         execute {
             val postModels = resolvedNewXPostModels()
             val urlEntityFields = resolveUrlEntityFields(
-                UrlEntityModelFingerprint.requireSingleMatch("URL entity model"),
+                NewXUrlEntityFingerprint.requireSingleMatch("URL entity model"),
             )
             val matches = resolveCanonicalUrlMatches(urlEntityFields)
             replaceUrlEntityFieldRead(

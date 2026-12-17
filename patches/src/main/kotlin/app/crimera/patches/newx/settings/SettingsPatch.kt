@@ -6,11 +6,10 @@ import app.crimera.patches.newx.misc.extension.newXExtensionPatch
 import app.crimera.patches.newx.misc.extension.newXInitHook
 import app.crimera.patches.newx.misc.mount.newXMountComponentProxyPatch
 import app.crimera.patches.newx.utils.Constants.SETTINGS_HOST_DESCRIPTOR
+import app.crimera.patches.newx.utils.newXIconClinitFingerprint
 import app.crimera.patches.common.requireExactlyOne
 import app.crimera.patches.common.scopedMatchAll
-import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.literal
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.resource.ResourceType
 import app.morphe.patches.all.misc.resources.addAppResources
@@ -56,16 +55,8 @@ internal fun resolveNewXIconField(
     label: String,
 ): FieldReference {
     val drawableId = resourceId(ResourceType.DRAWABLE, drawableName)
-    val fingerprint =
-        Fingerprint(
-            definingClass = "Lcom/x/icons/",
-            name = "<clinit>",
-            returnType = "V",
-            parameters = emptyList(),
-            filters = listOf(literal(drawableId)),
-        )
     val fields =
-        fingerprint.scopedMatchAll().mapNotNull { match ->
+        newXIconClinitFingerprint(drawableId).scopedMatchAll().mapNotNull { match ->
             val literalIndex = match.instructionMatches.single().index
             match.method.instructions
                 .drop(literalIndex + 1)

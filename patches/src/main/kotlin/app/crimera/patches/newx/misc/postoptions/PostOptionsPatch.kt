@@ -16,6 +16,7 @@ import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.EXTENSION_PACKAGE
 import app.crimera.patches.newx.utils.Constants.POST_OPTIONS_FILTER_DESCRIPTOR
+import app.crimera.patches.newx.utils.newXIconClinitFingerprint
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.settingStrings
 import app.crimera.bytecode.Target
@@ -35,7 +36,6 @@ import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
 import app.morphe.patcher.Match
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.fieldAccess
-import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.opcode
 import app.morphe.patcher.patch.PatchException
@@ -909,13 +909,7 @@ private fun actionContinuationLabel(index: Int): String = "piko_newx_post_option
 private fun resolveIconField(resourceName: String, iconType: String): FieldReference {
     val drawableId = resourceId(ResourceType.DRAWABLE, resourceName)
     val fields =
-        Fingerprint(
-            definingClass = "Lcom/x/icons/",
-            name = "<clinit>",
-            returnType = "V",
-            parameters = emptyList(),
-            filters = listOf(literal(drawableId)),
-        ).scopedMatchAll().mapNotNull { match ->
+        newXIconClinitFingerprint(drawableId).scopedMatchAll().mapNotNull { match ->
             val literalIndex = match.instructionMatches.single().index
             val fieldCandidates = match.method.instructions
                 .drop(literalIndex + 1)

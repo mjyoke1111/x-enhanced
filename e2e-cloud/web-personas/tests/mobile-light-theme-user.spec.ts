@@ -36,10 +36,16 @@ test("mobile-light-theme-user: checks mobile drawer, patch search, light theme p
     expect(overflowAfterSearch, "Mobile patch list must not overflow horizontally").toBe(false);
   });
 
-  await test.step("s4: Switch to light theme and confirm choice persists after page reload", async () => {
-    await page.locator("#theme-toggle").click();
+  await test.step("s4: Verify OS light theme is honored and manual theme toggle persists across reload", async () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
+    await page.locator("#theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    await page.locator("#theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
