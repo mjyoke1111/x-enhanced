@@ -499,6 +499,60 @@ async function runUxAndA11yChecks(page, persona, logFn) {
   return { checks, findings, axeSummary };
 }
 
+async function runFallbackPersonaJourney(page, persona, pDir, log) {
+  const steps = [];
+  if (persona.id === "new-user-phone-light") {
+    steps.push(
+      { label: "click_video_tab", run: () => page.getByRole("tab", { name: "Photo & video captions" }).click() },
+      { label: "search_translator", run: () => page.locator("#patch-search").fill("Translator") },
+      { label: "scroll_install", run: () => page.locator("#install").scrollIntoViewIfNeeded() },
+    );
+  } else if (persona.id === "power-user-desktop-dark") {
+    steps.push(
+      { label: "click_article_tab", run: () => page.getByRole("tab", { name: "X Articles WebView" }).click() },
+      { label: "click_bing_provider", run: () => page.getByRole("tab", { name: "Bing Edge" }).click() },
+      { label: "toggle_hold", run: () => page.locator("#hold-toggle").click() },
+      { label: "open_and_close_poster", run: async () => { await page.locator("#poster-trigger").click(); await page.waitForTimeout(200); await page.locator("#modal-close").click(); } },
+    );
+  } else if (persona.id === "a11y-largetext-keyboard") {
+    steps.push(
+      { label: "open_mobile_drawer", run: () => page.locator("#nav-toggle").click() },
+      { label: "navigate_patches_drawer", run: () => page.locator("#mobile-drawer a[href='#patches']").click() },
+      { label: "search_empty_state", run: () => page.locator("#patch-search").fill("nonexistent-xyz") },
+      { label: "clear_search", run: () => page.locator("#patch-search").fill("") },
+    );
+  } else if (persona.id === "rtl-flaky-network") {
+    steps.push(
+      { label: "inspect_offline_fallback", run: () => page.locator("#patch-count").scrollIntoViewIfNeeded() },
+      { label: "restore_network_reload", run: async () => {
+        await page.unroute("**/patches-list.json");
+        await page.unroute("**/patches-bundle.json");
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.evaluate(() => { document.documentElement.dir = "rtl"; });
+        await page.waitForTimeout(700);
+      }},
+    );
+  } else {
+    steps.push(
+      { label: "click_detail_tab", run: () => page.getByRole("tab", { name: "Post detail" }).click() },
+      { label: "filter_translation", run: () => page.locator("[data-cat='translation'], [data-app='x']").first().click() },
+      { label: "scroll_verification", run: () => page.locator("#verification, #benchmarks").first().scrollIntoViewIfNeeded() },
+    );
+  }
+
+  let stepNum = 2;
+  for (const s of steps) {
+    try {
+      await s.run();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(pDir, `step-${stepNum++}.jpg`), type: "jpeg", quality: 65 });
+      log({ event: "fallback_journey_step", step: s.label, ok: true });
+    } catch (err) {
+      log({ event: "fallback_journey_step", step: s.label, ok: false, error: err?.message || String(err) });
+    }
+  }
+}
+
 async function runPersona(persona) {
   const pDir = join(OUT_DIR, persona.id);
   const videoDir = join(pDir, "video");
@@ -632,15 +686,8 @@ async function runPersona(persona) {
       if (resp.status !== "ok" || !resp.data) {
         llmStatus = resp.status;
         log({ turn, event: "llm_unavailable", status: resp.status, error: resp.error });
-        // Run deterministic fallback journey for degraded network recovery or basic navigation
-        if (persona.degradedNetwork && abortedCatalogRoutes) {
-          await page.unroute("**/patches-list.json");
-          await page.unroute("**/patches-bundle.json");
-          abortedCatalogRoutes = false;
-          await page.reload({ waitUntil: "domcontentloaded" });
-          await page.evaluate(() => { document.documentElement.dir = "rtl"; });
-          await page.waitForTimeout(800);
-        }
+        await runFallbackPersonaJourney(page, persona, pDir, log);
+        if (persona.degradedNetwork) abortedCatalogRoutes = false;
         break;
       }
 

@@ -19,7 +19,7 @@ for required in \
   "$OUT_DIR/patches-bundle.json" \
   "$OUT_DIR/.nojekyll" \
   "$OUT_DIR/assets/brand/banner.png" \
-  "$OUT_DIR/assets/brand/source-icon.svg" \
+  "$OUT_DIR/assets/brand/logo.svg" \
   "$OUT_DIR/assets/brand/poster.png"
 do
   test -f "$required" || { echo "Missing staged asset: $required" >&2; exit 1; }
