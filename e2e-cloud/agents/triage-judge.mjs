@@ -134,7 +134,7 @@ async function main() {
       } else if (p.llmStatus === "ok" && !p.goalCompleted) {
         rawFindings.push({
           surface: "web-autonomous-agent",
-          severity: "high",
+          severity: p.llmProvider === "ollama" ? "medium" : "high",
           category: "ux-confusion",
           title: `[${p.persona}] Agent could not complete end-user goal`,
           details: p.confusionReason || "Goal remained incomplete after exploration turns",

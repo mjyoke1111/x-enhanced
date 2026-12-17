@@ -47,15 +47,15 @@
       --surface: #FFFFFF;
       --surface-soft: rgba(255, 255, 255, 0.88);
       --border: rgba(15, 23, 42, 0.12);
-      --border-hi: rgba(2, 132, 199, 0.45);
+      --border-hi: rgba(3, 105, 161, 0.45);
       --text: #0F172A;
       --text-2: #334155;
       --muted: #475569;
-      --accent: #0284C7;
-      --accent-hi: #0369A1;
+      --accent: #0369A1;
+      --accent-hi: #075985;
       --accent-ink: #FFFFFF;
-      --accent-soft: rgba(2, 132, 199, 0.10);
-      --ok: #059669;
+      --accent-soft: rgba(3, 105, 161, 0.10);
+      --ok: #047857;
     }
     *, *::before, *::after { box-sizing: border-box; }
     html {
@@ -90,12 +90,12 @@
     img { display: block; max-width: 100%; height: auto; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
     .container { width: 100%; max-width: var(--max); margin: 0 auto; padding: 0 24px; }
-    .skip-link { position: absolute; left: -9999px; }
-    .skip-link:focus {
-      position: fixed; left: 16px; top: 16px; z-index: 999;
+    .skip-link {
+      position: fixed; top: -120px; inset-inline-start: 16px; z-index: 999;
       background: var(--accent); color: var(--accent-ink);
       padding: 8px 14px; border-radius: 8px; font-weight: 700;
     }
+    .skip-link:focus { top: 16px; }
 
     header.site-header {
       position: sticky; top: 0; z-index: 60; height: var(--hdr);
@@ -114,7 +114,7 @@
     .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 1.0625rem; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; }
     .brand img { width: 30px; height: 30px; border-radius: 8px; }
     .nav-links { display: flex; align-items: center; gap: 24px; font-size: var(--text-sm); font-weight: 500; color: var(--text-2); white-space: nowrap; }
-    .nav-links a { transition: color 160ms var(--ease); }
+    .nav-links a { display: inline-flex; align-items: center; min-height: 32px; transition: color 160ms var(--ease); }
     .nav-links a:hover { color: var(--accent); }
     .nav-actions { display: flex; align-items: center; gap: 10px; }
     .icon-btn {
@@ -179,7 +179,7 @@
       display: inline-flex; align-items: center; gap: 10px;
       font-size: var(--text-sm); font-weight: 600; color: var(--text-2); cursor: pointer;
     }
-    .hold-switch input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+    .hold-switch input { width: 24px; height: 24px; min-width: 24px; min-height: 24px; accent-color: var(--accent); cursor: pointer; }
 
     .stage-readout {
       display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0;
@@ -249,13 +249,14 @@
     .steps-list li { margin-bottom: 12px; font-size: var(--text-body); }
     .release-box { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px; }
     .release-meta { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; margin-bottom: 18px; }
-    .release-meta a { color: var(--accent); font-weight: 700; font-family: var(--mono); }
+    .release-meta a { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 4px; color: var(--accent); font-weight: 700; font-family: var(--mono); }
     .cmd-block {
       margin-top: 18px; background: var(--bg); border: 1px solid var(--border);
       border-radius: 12px; padding: 14px 16px;
     }
     .cmd-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; font-size: var(--text-sm); color: var(--muted); }
     .copy-btn {
+      min-height: 32px;
       background: var(--surface); border: 1px solid var(--border); color: var(--text);
       padding: 4px 10px; border-radius: 8px; font-size: var(--text-sm); font-weight: 600;
       transition: border-color 160ms var(--ease);
@@ -277,7 +278,7 @@
     footer.site-footer { border-top: 1px solid var(--border); padding: 40px 0 56px; font-size: var(--text-sm); color: var(--muted); }
     .footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 20px; }
     .footer-links { display: flex; flex-wrap: wrap; gap: 20px; }
-    .footer-links a { transition: color 160ms var(--ease); }
+    .footer-links a { display: inline-flex; align-items: center; min-height: 32px; padding: 4px 2px; transition: color 160ms var(--ease); }
     .footer-links a:hover { color: var(--accent); }
 
     .modal {
@@ -286,8 +287,19 @@
       background: rgba(6, 9, 15, 0.88); backdrop-filter: blur(8px);
     }
     .modal.is-open { display: flex; }
-    .modal-dialog { max-width: 1040px; width: 100%; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); font-size: var(--text-sm); font-weight: 600; }
+    .modal-dialog {
+      max-width: 1040px; width: 100%; max-height: calc(100dvh - 48px);
+      display: flex; flex-direction: column;
+      background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
+    }
+    .modal-head {
+      flex-shrink: 0; display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); font-size: var(--text-sm); font-weight: 600;
+    }
+    .modal-dialog img {
+      max-height: calc(100dvh - 120px); min-height: 0; width: auto; max-width: 100%;
+      object-fit: contain; margin: 0 auto;
+    }
 
     @media (max-width: 860px) {
       .nav-links { display: none; }
@@ -305,6 +317,17 @@
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
   </style>
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('xenhanced-theme');
+        const mode = (saved === 'light' || saved === 'dark')
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', mode);
+      } catch (_) {}
+    })();
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -414,8 +437,8 @@
           </div>
         </div>
 
-        <button class="poster-btn" id="poster-trigger" type="button" aria-label="Open full architecture overview">
-          <img src="assets/brand/poster.png" alt="X Enhanced architecture and feature poster" width="1600" height="900" loading="lazy" />
+        <button class="poster-btn" id="poster-trigger" type="button">
+          <img src="assets/brand/poster.png" alt="X Enhanced architecture and feature poster" width="1200" height="1600" loading="lazy" />
           <div class="poster-caption">
             <span>Architecture overview: bytecode hooks, extension runtime, and 4-mode APK verification</span>
             <span>Expand view</span>
@@ -500,7 +523,7 @@
           <p>All tests and real Morphe Patcher runs are executed against stock X 12.51.0-prod.01 with zero failures or skipped checks.</p>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Verification results table">
           <table class="ledger">
             <thead>
               <tr>
@@ -575,7 +598,7 @@
         <span>X Enhanced architecture overview</span>
         <button class="copy-btn" id="modal-close" type="button">Close</button>
       </div>
-      <img src="assets/brand/poster.png" alt="X Enhanced architecture and feature poster" width="1600" height="900" />
+      <img src="assets/brand/poster.png" alt="X Enhanced architecture and feature poster" width="1200" height="1600" />
     </div>
   </div>
 
@@ -590,13 +613,28 @@
 
       const rootEl = document.documentElement;
       const themeBtn = document.getElementById('theme-toggle');
-      const applyTheme = (mode) => {
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      const applyTheme = (mode, persist) => {
         rootEl.setAttribute('data-theme', mode);
         themeBtn.textContent = mode === 'light' ? '☾' : '☀';
+        themeBtn.setAttribute('aria-pressed', String(mode === 'light'));
+        if (themeMeta) themeMeta.setAttribute('content', mode === 'light' ? '#F8FAFC' : '#06090F');
+        if (persist) {
+          try { localStorage.setItem('xenhanced-theme', mode); } catch (_) {}
+        }
       };
+      applyTheme(rootEl.getAttribute('data-theme') || 'dark', false);
       themeBtn.addEventListener('click', () => {
-        applyTheme(rootEl.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+        applyTheme(rootEl.getAttribute('data-theme') === 'light' ? 'dark' : 'light', true);
       });
+      if (window.matchMedia) {
+        const mq = window.matchMedia('(prefers-color-scheme: light)');
+        const onScheme = (e) => {
+          try { if (localStorage.getItem('xenhanced-theme')) return; } catch (_) {}
+          applyTheme(e.matches ? 'light' : 'dark', false);
+        };
+        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onScheme);
+      }
 
       const navBtn = document.getElementById('nav-toggle');
       const drawer = document.getElementById('mobile-drawer');
@@ -687,12 +725,62 @@
       renderPipeline();
 
       const modal = document.getElementById('poster-modal');
-      const openModal = () => { modal.classList.add('is-open'); modal.setAttribute('aria-hidden', 'false'); };
-      const closeModal = () => { modal.classList.remove('is-open'); modal.setAttribute('aria-hidden', 'true'); };
+      const modalCloseBtn = document.getElementById('modal-close');
+      let lastModalTrigger = null;
+      const openModal = () => {
+        lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        modal.classList.add('is-open');
+        modal.setAttribute('aria-hidden', 'false');
+        modalCloseBtn.focus();
+      };
+      const closeModal = () => {
+        if (!modal.classList.contains('is-open')) return;
+        modal.classList.remove('is-open');
+        modal.setAttribute('aria-hidden', 'true');
+        if (lastModalTrigger && lastModalTrigger.isConnected) lastModalTrigger.focus();
+        lastModalTrigger = null;
+      };
       document.getElementById('poster-trigger').addEventListener('click', openModal);
-      document.getElementById('modal-close').addEventListener('click', closeModal);
+      modalCloseBtn.addEventListener('click', closeModal);
       modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+      document.addEventListener('keydown', (e) => {
+        if (!modal.classList.contains('is-open')) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeModal();
+        } else if (e.key === 'Tab') {
+          const focusables = Array.from(modal.querySelectorAll('button:not([disabled]):not([hidden]), a[href], [tabindex]:not([tabindex="-1"])'))
+            .filter((el) => !el.hidden && el.offsetParent !== null);
+          if (!focusables.length) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      });
+
+      document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+        tablist.addEventListener('keydown', (e) => {
+          const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+          const idx = tabs.indexOf(document.activeElement);
+          if (idx === -1 || !tabs.length) return;
+          let next = -1;
+          if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = tabs.length - 1;
+          if (next !== -1) {
+            e.preventDefault();
+            tabs[next].focus();
+            tabs[next].click();
+          }
+        });
+      });
 
       function wireCopy(btnId, textFn, label) {
         const btn = document.getElementById(btnId);

@@ -16,6 +16,8 @@ import app.crimera.patches.newx.settings.newXSettingsPatch
 import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.EXTENSION_PACKAGE
+import app.crimera.patches.newx.utils.MAIN_ACTIVITY_DESCRIPTOR
+import app.crimera.patches.newx.utils.NewXMainActivityOnCreateFingerprint
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.settingStrings
 import app.morphe.patcher.Fingerprint
@@ -24,7 +26,6 @@ import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.util.p0Register
 
 private const val MAIN_ACTIVITY_NAME = "com.x.android.main.MainActivity"
-private const val MAIN_ACTIVITY_DESCRIPTOR = "Lcom/x/android/main/MainActivity;"
 private const val INTENT_DESCRIPTOR = "Landroid/content/Intent;"
 private const val GET_INTENT_METHOD = "Landroid/app/Activity;->getIntent()$INTENT_DESCRIPTOR"
 private const val CUSTOM_DEEP_LINK_ROUTER_DESCRIPTOR =
@@ -46,13 +47,6 @@ private val CUSTOM_LINK_HOSTS =
         "cunnyx.com",
         "stupidpenisx.com",
     )
-
-private object MainActivityOnCreateFingerprint : Fingerprint(
-    definingClass = MAIN_ACTIVITY_DESCRIPTOR,
-    name = "onCreate",
-    parameters = listOf("Landroid/os/Bundle;"),
-    returnType = "V",
-)
 
 private object MainActivityOnNewIntentFingerprint : Fingerprint(
     definingClass = MAIN_ACTIVITY_DESCRIPTOR,
@@ -154,7 +148,7 @@ val newXCustomDeepLinksPatch =
             val onCreateMethod =
                 requireExactlyOne(
                     "NewX MainActivity.onCreate",
-                    MainActivityOnCreateFingerprint.scopedMatchAllOrNull().orEmpty(),
+                    NewXMainActivityOnCreateFingerprint.scopedMatchAllOrNull().orEmpty(),
                 ).method
             onCreateMethod.insertHook(
                 index = 0,

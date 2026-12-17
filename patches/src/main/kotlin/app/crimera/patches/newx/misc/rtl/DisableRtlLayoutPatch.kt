@@ -17,36 +17,22 @@ import app.crimera.patches.newx.settings.newXSettingsPatch
 import app.crimera.patches.newx.settings.newXToggle
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.EXTENSION_PACKAGE
+import app.crimera.patches.newx.utils.NewXMainActivityOnCreateFingerprint
+import app.crimera.patches.newx.utils.NewXMainActivityOnResumeFingerprint
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.settingStrings
-import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.p0Register
 import com.android.tools.smali.dexlib2.Opcode
 
-private const val MAIN_ACTIVITY_DESCRIPTOR = "Lcom/x/android/main/MainActivity;"
 private const val ACTIVITY_DESCRIPTOR = "Landroid/app/Activity;"
 private const val RTL_OVERRIDE_HELPER_DESCRIPTOR = "$EXTENSION_PACKAGE/misc/RtlOverrideHelper;"
 private const val APPLY_CONFIGURATION_LTR_METHOD =
     "$RTL_OVERRIDE_HELPER_DESCRIPTOR->applyConfigurationLtr($ACTIVITY_DESCRIPTOR)V"
 private const val APPLY_TO_ACTIVITY_METHOD =
     "$RTL_OVERRIDE_HELPER_DESCRIPTOR->applyToActivity($ACTIVITY_DESCRIPTOR)V"
-
-private object MainActivityOnCreateFingerprint : Fingerprint(
-    definingClass = MAIN_ACTIVITY_DESCRIPTOR,
-    name = "onCreate",
-    parameters = listOf("Landroid/os/Bundle;"),
-    returnType = "V",
-)
-
-private object MainActivityOnResumeFingerprint : Fingerprint(
-    definingClass = MAIN_ACTIVITY_DESCRIPTOR,
-    name = "onResume",
-    parameters = emptyList(),
-    returnType = "V",
-)
 
 @Suppress("unused")
 val newXDisableRtlLayoutPatch =
@@ -72,7 +58,7 @@ val newXDisableRtlLayoutPatch =
             val onCreateMethod =
                 requireExactlyOne(
                     "NewX MainActivity.onCreate",
-                    MainActivityOnCreateFingerprint.scopedMatchAllOrNull().orEmpty(),
+                    NewXMainActivityOnCreateFingerprint.scopedMatchAllOrNull().orEmpty(),
                 ).method
             onCreateMethod.insertHook(
                 index = 0,
@@ -84,7 +70,7 @@ val newXDisableRtlLayoutPatch =
             val onResumeMethod =
                 requireExactlyOne(
                     "NewX MainActivity.onResume",
-                    MainActivityOnResumeFingerprint.scopedMatchAllOrNull().orEmpty(),
+                    NewXMainActivityOnResumeFingerprint.scopedMatchAllOrNull().orEmpty(),
                 ).method
             val onResumeReturnIndex =
                 requireExactlyOne(

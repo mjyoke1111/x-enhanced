@@ -44,6 +44,7 @@ import app.crimera.patches.newx.utils.Constants.BOOKMARK_FOLDERS_DESCRIPTOR
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.DRAWER_CATALOG_DESCRIPTOR
 import app.crimera.patches.newx.utils.Constants.OPEN_BOOKMARK_FOLDERS_ACTION_DESCRIPTOR
+import app.crimera.patches.newx.utils.resolveNewXPostActionDispatch
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.SettingsRegistrationState
 import app.crimera.patches.settings.action
@@ -225,7 +226,11 @@ val newXBookmarkFoldersPatch =
 
             hookApplicationInit()
 
-            val postActionDispatch = resolvePostActionDispatch(postModels, inlineActionModels)
+            val postActionDispatch = resolveNewXPostActionDispatch(
+                postModels,
+                inlineActionModels,
+                "NewX bookmark postActionDispatch call",
+            )
             val postActionRepoDescriptor = postActionDispatch.parameterTypes[0].toString()
             val addToBookmarksField = resolveEnumField(
                 inlineActionModels.postActionTypeDescriptor,
@@ -381,40 +386,6 @@ private fun hookApplicationInit() {
             applicationOnCreate.p0Register,
         )
     }
-}
-
-private fun resolvePostActionDispatch(
-    postModels: ResolvedNewXPostModels,
-    inlineActionModels: ResolvedNewXInlineActionModels,
-): MethodReference {
-    val ensureBookmarkedMatch = requireExactlyOne(
-        "NewX bookmark ensureBookmarked method",
-        Fingerprint(
-            returnType = "V",
-            filters = listOf(string("BOOKMARK")),
-            custom = { method, _ ->
-                method.parameterDescriptors().firstOrNull() == postModels.contextualPostDescriptor
-            },
-        ).scopedMatchAll(),
-    )
-    val calls = ensureBookmarkedMatch.originalMethod.instructions.mapNotNull { instruction ->
-        if (instruction.opcode !in STATIC_INVOKES) return@mapNotNull null
-        val ref = instruction.getReference<MethodReference>() ?: return@mapNotNull null
-        val params = ref.parameterTypes.map(CharSequence::toString)
-        if (ref.returnType == "V" &&
-            postModels.contextualPostDescriptor in params &&
-            inlineActionModels.postActionTypeDescriptor in params &&
-            STRING_DESCRIPTOR in params
-        ) {
-            ref
-        } else {
-            null
-        }
-    }.distinctBy(MethodReference::toString)
-    return requireExactlyOne(
-        "NewX bookmark postActionDispatch call in ${ensureBookmarkedMatch.originalMethod}",
-        calls,
-    )
 }
 
 private fun resolveEnumField(enumDescriptor: String, constantName: String): FieldReference {

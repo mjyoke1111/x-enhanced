@@ -9,9 +9,22 @@ const ALLOWED_EXACT_HOSTS = new Set([
   "pscp.tv",
   "periscope.tv",
   "video.twimg.com",
+  "pbs.twimg.com",
+  "ton.twimg.com",
 ]);
 
 const ALLOWED_SUFFIXES = [".x.com", ".twitter.com", ".pscp.tv", ".periscope.tv"];
+
+const STRIP_REQ_HEADERS = new Set([
+  "x-relay-target-host",
+  "host",
+  "connection",
+  "keep-alive",
+  "content-length",
+  "true-client-ip",
+  "x-real-ip",
+  "cdn-loop",
+]);
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -39,6 +52,19 @@ export const handler = async (event) => {
   const rawPath = event?.rawPath || "/";
   const rawQuery = event?.rawQueryString || "";
 
+  if (rawPath === "/__relay_health") {
+    return {
+      statusCode: 200,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ok: true,
+        runtime: "aws-lambda",
+        region: process.env.AWS_REGION || null,
+      }),
+      isBase64Encoded: false,
+    };
+  }
+
   const inHeaders = event?.headers || {};
   const targetHost = String(
     inHeaders["x-relay-target-host"] || inHeaders["X-Relay-Target-Host"] || "api.x.com"
@@ -60,13 +86,9 @@ export const handler = async (event) => {
   for (const [k, v] of Object.entries(inHeaders)) {
     const lower = k.toLowerCase();
     if (
-      lower === "x-relay-target-host" ||
-      lower === "host" ||
-      lower === "content-length" ||
-      lower === "x-forwarded-for" ||
-      lower === "x-forwarded-host" ||
-      lower === "x-forwarded-proto" ||
-      lower === "x-forwarded-port" ||
+      STRIP_REQ_HEADERS.has(lower) ||
+      lower.startsWith("cf-") ||
+      lower.startsWith("x-forwarded-") ||
       lower.startsWith("x-amzn-") ||
       lower.startsWith("cloudfront-")
     ) {

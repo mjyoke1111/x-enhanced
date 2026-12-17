@@ -17,6 +17,9 @@ import app.crimera.patches.newx.settings.newXSettings
 import app.crimera.patches.newx.settings.newXSettingsPatch
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
 import app.crimera.patches.newx.utils.Constants.EXTENSION_PACKAGE
+import app.crimera.patches.newx.utils.MAIN_ACTIVITY_DESCRIPTOR
+import app.crimera.patches.newx.utils.NewXMainActivityOnCreateFingerprint
+import app.crimera.patches.newx.utils.NewXMainActivityOnResumeFingerprint
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.choice
 import app.crimera.patches.settings.settingStrings
@@ -30,7 +33,6 @@ import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.util.p0Register
 import com.android.tools.smali.dexlib2.Opcode
 
-private const val MAIN_ACTIVITY_DESCRIPTOR = "Lcom/x/android/main/MainActivity;"
 private const val ACTIVITY_DESCRIPTOR = "Landroid/app/Activity;"
 private const val APP_LOCK_MANAGER_DESCRIPTOR = "$EXTENSION_PACKAGE/misc/AppLockManager;"
 private const val ON_ACTIVITY_CREATE_METHOD =
@@ -40,20 +42,6 @@ private const val ON_ACTIVITY_RESUME_METHOD =
 private const val ON_ACTIVITY_STOP_METHOD =
     "$APP_LOCK_MANAGER_DESCRIPTOR->onActivityStop($ACTIVITY_DESCRIPTOR)V"
 private const val USE_BIOMETRIC_PERMISSION = "android.permission.USE_BIOMETRIC"
-
-private object MainActivityOnCreateFingerprint : Fingerprint(
-    definingClass = MAIN_ACTIVITY_DESCRIPTOR,
-    name = "onCreate",
-    parameters = listOf("Landroid/os/Bundle;"),
-    returnType = "V",
-)
-
-private object MainActivityOnResumeFingerprint : Fingerprint(
-    definingClass = MAIN_ACTIVITY_DESCRIPTOR,
-    name = "onResume",
-    parameters = emptyList(),
-    returnType = "V",
-)
 
 private object MainActivityOnStopFingerprint : Fingerprint(
     definingClass = MAIN_ACTIVITY_DESCRIPTOR,
@@ -121,7 +109,7 @@ val newXAppLockPatch =
             val onCreateMethod =
                 requireExactlyOne(
                     "NewX MainActivity.onCreate",
-                    MainActivityOnCreateFingerprint.scopedMatchAllOrNull().orEmpty(),
+                    NewXMainActivityOnCreateFingerprint.scopedMatchAllOrNull().orEmpty(),
                 ).method
             onCreateMethod.insertHook(
                 index = 0,
@@ -133,7 +121,7 @@ val newXAppLockPatch =
             val onResumeMethod =
                 requireExactlyOne(
                     "NewX MainActivity.onResume",
-                    MainActivityOnResumeFingerprint.scopedMatchAllOrNull().orEmpty(),
+                    NewXMainActivityOnResumeFingerprint.scopedMatchAllOrNull().orEmpty(),
                 ).method
             val onResumeReturnIndex =
                 requireExactlyOne(

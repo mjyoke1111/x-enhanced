@@ -40,6 +40,7 @@ import app.crimera.patches.newx.settings.newXSettings
 import app.crimera.patches.newx.timeline.newXTimelineFilterPatch
 import app.crimera.patches.newx.timeline.postfilter.newXTimelineTextModelAdapterPatch
 import app.crimera.patches.newx.utils.Constants.COMPATIBILITY_NEW_X
+import app.crimera.patches.newx.utils.NewXUrlEntityFingerprint
 import app.crimera.patches.newx.utils.unsupportedOnMount
 import app.crimera.patches.settings.customScreen
 import app.crimera.patches.settings.group
@@ -157,14 +158,6 @@ private object DisplayTextRangeFingerprint : Fingerprint(
     returnType = STRING_DESCRIPTOR,
     parameters = emptyList(),
     filters = listOf(string("DisplayTextRange(startIdx=")),
-)
-
-private object UrlEntityFingerprint : Fingerprint(
-    definingClass = "Lcom/x/models/text/",
-    name = "toString",
-    returnType = STRING_DESCRIPTOR,
-    parameters = emptyList(),
-    filters = listOf(string("UrlEntity(displayUrl=")),
 )
 
 private object MentionEntityFingerprint : Fingerprint(
@@ -501,7 +494,7 @@ private fun patchDisplayTextBridges(
         requireExactlyOne("NewX post entity-list model", matches)
     }
     val urlsField = entityListMatch.toStringField(", urls=")
-    val urlEntityMatch = UrlEntityFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+    val urlEntityMatch = NewXUrlEntityFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
         requireExactlyOne("NewX URL entity model", matches)
     }
     val urlEntityFields = resolveUrlEntityFields(urlEntityMatch)
@@ -1287,7 +1280,7 @@ private fun patchEntitySpannerBridges() {
     val cashtagMatch = CashtagEntityFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
         requireExactlyOne("NewX CashtagEntity model", matches)
     }
-    val urlMatch = UrlEntityFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
+    val urlMatch = NewXUrlEntityFingerprint.scopedMatchAllOrNull().orEmpty().let { matches ->
         requireExactlyOne("NewX UrlEntity model for entity spanner", matches)
     }
 
