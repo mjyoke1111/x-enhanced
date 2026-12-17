@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { callChatJson } from "../agents/llm-client.mjs";
 
 const PKG = process.env.ANDROID_PKG || "com.twitter.android.xenhanced";
 const SETTINGS_ACTIVITY = process.env.ANDROID_SETTINGS_ACTIVITY || "app.morphe.extension.newx.settings.NewXSettingsActivity";
@@ -52,47 +53,14 @@ function configurePersona(personaId) {
 }
 
 async function callAndroidLlm(goal, snapshotText, pngBase64) {
-  const key = process.env.ANTHROPIC_API_KEY || process.env.QA_LLM_API_KEY || process.env.GITHUB_TOKEN || "";
-  if (!key) return null;
-  const baseUrl = (process.env.QA_LLM_BASE_URL || "https://models.github.ai/inference").replace(/\/$/, "");
-  const model = process.env.QA_LLM_MODEL || "openai/gpt-4o-mini";
-  try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 450,
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are an Android QA tester using agent-device. Reply with JSON: {\"action\": \"press\"|\"back\"|\"scroll_down\"|\"finish\", \"ref\": string|null, \"goal_completed\": boolean, \"findings\": [{\"severity\": \"high\"|\"medium\", \"title\": string, \"details\": string}]}.",
-          },
-          {
-            role: "user",
-            content: [
-              { type: "text", text: `Goal: ${goal}\nAccessibility snapshot:\n${snapshotText.slice(0, 6000)}` },
-              { type: "image_url", image_url: { url: `data:image/png;base64,${pngBase64}` } },
-            ],
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!res.ok) return { error: `HTTP ${res.status}` };
-    const data = await res.json();
-    const text = data?.choices?.[0]?.message?.content;
-    return text ? JSON.parse(text) : null;
-  } catch (err) {
-    return { error: String(err) };
-  }
+  const res = await callChatJson({
+    systemPrompt:
+      'You are an Android QA tester using agent-device. Reply with JSON: {"action": "press"|"back"|"scroll_down"|"finish", "ref": string|null, "goal_completed": boolean, "findings": [{"severity": "high"|"medium", "title": string, "details": string}]}.',
+    userText: `Goal: ${goal}\nAccessibility snapshot:\n${snapshotText.slice(0, 6000)}`,
+    imageBase64Jpeg: pngBase64 || null,
+    maxTokens: 450,
+  });
+  return res.status === "ok" ? res.data : { error: res.error || res.status };
 }
 
 async function main() {
