@@ -73,8 +73,8 @@ test("desktop-first-time-user: explores translation stage, patch catalog, poster
     await expect(countEl).toContainText("Showing 79 of 79 patches");
 
     const search = page.locator("#patch-search");
-    await search.fill("bilingual");
-    await expect(page.locator("#patch-list")).toContainText("Translator");
+    await search.fill("video captions");
+    await expect(page.locator("#patch-list")).toContainText("NewX: Translator");
 
     await search.fill("zzz-nonexistent-patch-query");
     await expect(countEl).toContainText("Showing 0 of 79 patches");

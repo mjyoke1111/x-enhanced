@@ -152,7 +152,7 @@ jobs:
         env:
           BASE_URL: ${{ steps.setup.outputs.base_url }}
           RUN_MODE: ${{ steps.setup.outputs.run_mode }}
-          ENABLE_LLM_EXPLORER: ${{ inputs.enable_llm_explorer != false && 'true' || 'false' }}
+          ENABLE_LLM_EXPLORER: ${{ (github.event_name != 'workflow_dispatch' || inputs.enable_llm_explorer) && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           QA_LLM_API_KEY: ${{ secrets.QA_LLM_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

@@ -755,7 +755,10 @@ async function runPersona(persona) {
     await page.screenshot({ path: join(pDir, "final.png"), fullPage: false });
 
     const nonFontConsoleErrors = consoleErrors.filter(
-      (msg) => !msg.includes("fonts.googleapis.com") && !msg.includes("fonts.gstatic.com")
+      (msg) =>
+        !msg.includes("fonts.googleapis.com") &&
+        !msg.includes("fonts.gstatic.com") &&
+        !(persona.degradedNetwork && msg.includes("ERR_FAILED"))
     );
     if (pageErrors.length > 0 || nonFontConsoleErrors.length > 0) {
       findings.push({
