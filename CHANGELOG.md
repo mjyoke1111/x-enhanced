@@ -1,3 +1,9 @@
+## [4.3.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.2.0...v4.3.0) (2026-12-27)
+
+### ✨ New Features
+
+* **newx:** sync X Enhanced v4.4.0 from mjyoke-morphe-patches ([73357ec](https://github.com/mjyoke1111/x-enhanced/commit/73357ecaba7dd3cc887c4457dba9417d37f99155))
+
 ## [4.2.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.1.0...v4.2.0) (2026-12-16)
 
 ### ✨ New Features
