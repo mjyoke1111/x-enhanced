@@ -1,3 +1,13 @@
+## [4.4.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.3.0...v4.4.0) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **release:** bump Morphe gradle plugin to 2.2.0 so bundle signing runs ([fd3680f](https://github.com/mjyoke1111/x-enhanced/commit/fd3680f52ba5772f0420812c7b3346ef03810d56))
+
+### ✨ New Features
+
+* **release:** sign bundles with Silo key, fan out to all stores, label app X Enhanced ([9e528e3](https://github.com/mjyoke1111/x-enhanced/commit/9e528e3141891b44c14c2291347364f7767e9686))
+
 ## [4.3.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.2.0...v4.3.0) (2026-12-27)
 
 ### ✨ New Features
