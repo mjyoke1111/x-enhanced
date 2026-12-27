@@ -7,7 +7,7 @@ import app.morphe.patcher.patch.Compatibility
 internal object Constants {
     val COMPATIBILITY_NEW_X =
         Compatibility(
-            name = "NewX",
+            name = "X Enhanced",
             packageName = "com.twitter.android",
             apkFileType = ApkFileType.APKM,
             appIconColor = 0x000000,
