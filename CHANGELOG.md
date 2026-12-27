@@ -1,3 +1,9 @@
+## [4.4.1](https://github.com/mjyoke1111/x-enhanced/compare/v4.4.0...v4.4.1) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **updates:** source X Enhanced updates from x-enhanced and ignore inherited Piko feed state ([527e410](https://github.com/mjyoke1111/x-enhanced/commit/527e410f810a2ebef2e74f924027ce8f49a1b72b))
+
 ## [4.4.0](https://github.com/mjyoke1111/x-enhanced/compare/v4.3.0...v4.4.0) (2026-12-27)
 
 ### 🐛 Bug Fixes
