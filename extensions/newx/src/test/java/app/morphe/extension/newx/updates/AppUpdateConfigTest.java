@@ -51,6 +51,26 @@ public final class AppUpdateConfigTest {
     }
 
     @Test
+    public void legacyPikoFeedIsNotInherited() {
+        // A patched X install keeps app data, so a feed URL saved by a Piko-derived build in the
+        // old piko_newx_updates file must not make X Enhanced offer Piko's release.
+        context.getSharedPreferences("piko_newx_updates", Context.MODE_PRIVATE)
+                .edit()
+                .putString("custom_feed_url", "https://piko.example.com/update.json")
+                .putLong("last_check_ms", 42L)
+                .commit();
+
+        assertEquals("", AppUpdateConfig.getCustomFeedUrl(context));
+        assertEquals("", AppUpdateConfig.effectiveFeedUrl(context));
+        assertFalse(AppUpdateConfig.isDirectFeedConfigured(context));
+        assertEquals(0L, AppUpdateConfig.getLastCheckMs(context));
+        assertEquals(
+                "https://api.github.com/repos/mjyoke1111/x-enhanced/releases/latest",
+                AppUpdateConfig.GITHUB_LATEST_RELEASE_URL
+        );
+    }
+
+    @Test
     public void autoCheckPreferenceAndNotificationKeyPersistCleanly() {
         assertTrue(AppUpdateConfig.isAutoCheckEnabled(context));
         AppUpdateConfig.setAutoCheckEnabled(context, false);

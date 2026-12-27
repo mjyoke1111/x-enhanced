@@ -50,6 +50,18 @@ This repository signs its bundles with a dedicated **Silo Morphe signing key** (
 
 - The X app label inside `patches-list.json` is **X Enhanced** (not upstream `NewX`), so Morphe Manager
   lists the app under this source's name instead of the upstream Piko source.
-- Select this repository as the patch source for X (`Morphe Manager → Sources → Add remote`) and use it
-  when patching. The **Update** badge on a patched app follows the source that patched it; re-patch with
-  X Enhanced to switch away from Piko updates.
+- Morphe Manager records which patch bundles produced an install (`selectionPayload.bundles`). Its
+  "Patch update available" banner and the re-patch it runs only ever use those recorded bundles.
+  If the Piko source was enabled or selected when X was patched, Piko stays the update supplier even
+  after X Enhanced is installed: remove or disable the Piko source under Sources, then re-patch X
+  from the X Enhanced source once. Manager then records X Enhanced and offers X Enhanced updates.
+- The X Enhanced in-app updater (`X Enhanced → Advanced → App updates`) checks
+  `https://api.github.com/repos/mjyoke1111/x-enhanced/releases/latest` and stores its state in its
+  own `xenhanced_updates` preferences. It never reads the legacy `piko_newx_updates` file, so a feed
+  URL saved by a Piko-patched X build cannot make it offer Piko's release.
+- Obtainium identifies an app by its installed package (`com.twitter.android`) and updates from the
+  URL saved on that app entry. An entry created for a Piko-APK repository keeps offering Piko builds.
+  Remove that entry and add the X Enhanced Obtainium link; updates then come from
+  `mjyoke1111/x-enhanced` once its releases carry an installable `.apk` asset. Only `.mpp` bundles
+  are published there today, so Obtainium offers no X Enhanced APK update until the prebuilt APK
+  pipeline publishes one. The same applies to Komi Store.

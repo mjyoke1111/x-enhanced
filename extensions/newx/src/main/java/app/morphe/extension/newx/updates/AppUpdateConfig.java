@@ -15,12 +15,18 @@ import app.morphe.extension.shared.Utils;
  */
 public final class AppUpdateConfig {
     public static final String GITHUB_LATEST_RELEASE_URL =
-            "https://api.github.com/repos/mjyoke1111/mjyoke-morphe-patches/releases/latest";
+            "https://api.github.com/repos/mjyoke1111/x-enhanced/releases/latest";
     public static final String GITHUB_RELEASES_WEB_URL =
-            "https://github.com/mjyoke1111/mjyoke-morphe-patches/releases";
+            "https://github.com/mjyoke1111/x-enhanced/releases";
     public static final long AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
 
-    static final String PREFS_NAME = "piko_newx_updates";
+    // Own preference namespace: never inherit a Piko build's saved update feed or check state.
+    // Patched X builds keep app data across re-install, so the old shared piko_newx_updates
+    // file can carry a Piko-hosted feed URL into an X Enhanced install and make it offer Piko's
+    // release. A fresh name keeps X Enhanced updates sourced from X Enhanced only.
+    static final String PREFS_NAME = "xenhanced_updates";
+    // The legacy piko_newx_updates namespace used by Piko-derived builds is deliberately not
+    // read: a feed URL saved there would otherwise redirect X Enhanced updates to Piko releases.
     static final String KEY_AUTO_CHECK = "auto_check_enabled";
     static final String KEY_CUSTOM_FEED_URL = "custom_feed_url";
     static final String KEY_LAST_CHECK_MS = "last_check_ms";
