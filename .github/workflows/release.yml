@@ -6,6 +6,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: main-writes
+  cancel-in-progress: false
+
 jobs:
   release:
     name: Release
