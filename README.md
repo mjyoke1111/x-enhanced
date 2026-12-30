@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="docs/badge-release.svg" alt="Latest release" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="docs/badge-downloads.svg" alt="Total downloads" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="https://badge-service.mjyoke1111.workers.dev/mjyoke1111/x-enhanced.svg" alt="Total downloads" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="docs/badge-latest-downloads.svg" alt="Latest release downloads" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/release.yml"><img src="docs/badge-ci.svg" alt="CI Status" /></a>
   <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/build_pull_request.yml"><img src="docs/badge-ci.svg" alt="CI"></a>
