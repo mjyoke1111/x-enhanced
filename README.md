@@ -11,16 +11,16 @@
 **Stock X by default. 79 modular Morphe patches for X <code>12.48–12.51</code> — instant scroll-ahead translation, Post Filter v3, lossless &amp; animated media downloads, Mount/Clone, and in-app SHA-256 updater.**
 
 <p>
-  <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="https://img.shields.io/github/v/release/mjyoke1111/x-enhanced?style=for-the-badge&label=release&color=22D3EE" alt="Latest release" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="https://img.shields.io/github/downloads/mjyoke1111/x-enhanced/total?style=for-the-badge&label=downloads&color=34D399" alt="Total downloads" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="https://img.shields.io/github/downloads/mjyoke1111/x-enhanced/latest/total?style=for-the-badge&label=latest%20downloads&color=10B981" alt="Latest release downloads" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/mjyoke1111/x-enhanced/release.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/build_pull_request.yml"><img src="https://img.shields.io/github/actions/workflow/status/mjyoke1111/x-enhanced/build_pull_request.yml?branch=main&style=for-the-badge&label=CI" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-A78BFA?style=for-the-badge" alt="GPL-3.0" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/stargazers"><img src="https://img.shields.io/github/stars/mjyoke1111/x-enhanced?style=for-the-badge&color=FBBF24" alt="Stars" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/network/members"><img src="https://img.shields.io/github/forks/mjyoke1111/x-enhanced?style=for-the-badge&color=38BDF8&label=Forks" alt="GitHub Forks" /></a>
-  <a href="#all-79-patches"><img src="https://img.shields.io/badge/X%20Target-12.48%20%E2%80%93%2012.51-0EA5E9?style=for-the-badge" alt="X Target 12.48 - 12.51" /></a>
-  <a href="#all-79-patches"><img src="https://img.shields.io/badge/Patches-79%20Modular-8B5CF6?style=for-the-badge" alt="79 Modular Patches" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="docs/badge-release.svg" alt="Latest release" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="docs/badge-downloads.svg" alt="Total downloads" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/releases/latest"><img src="docs/badge-latest-downloads.svg" alt="Latest release downloads" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/release.yml"><img src="docs/badge-ci.svg" alt="CI Status" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/actions/workflows/build_pull_request.yml"><img src="docs/badge-ci.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="docs/badge-license.svg" alt="GPL-3.0" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/stargazers"><img src="docs/badge-stars.svg" alt="Stars" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/network/members"><img src="docs/badge-forks.svg" alt="GitHub Forks" /></a>
+  <a href="#all-79-patches"><img src="docs/badge-x-target.svg" alt="X Target 12.48 - 12.51" /></a>
+  <a href="#all-79-patches"><img src="docs/badge-patches.svg" alt="79 Modular Patches" /></a>
 </p>
 
 <p>
@@ -34,22 +34,22 @@
 </p>
 
 <p align="center">
-  <a href="https://morphe.software/add-source?github=mjyoke1111/x-enhanced"><img src="https://img.shields.io/badge/Morphe%20Manager-Signed%20source-22D3EE?style=for-the-badge" alt="Morphe Manager signed source" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="https://img.shields.io/badge/GitHub%20Releases-.mpp%20%2B%20SHA256-8B5CF6?style=for-the-badge" alt="GitHub Releases" /></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.twitter.android%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmjyoke1111%2Fx-enhanced%22%2C%22author%22%3A%22mjyoke1111%22%2C%22name%22%3A%22X%20Enhanced%22%7D"><img src="https://img.shields.io/badge/Obtainium-APK%20tracking-34D399?style=for-the-badge" alt="Add to Obtainium" /></a>
-  <a href="https://komistore.app/"><img src="https://img.shields.io/badge/Komi%20Store-GitHub%20releases-0EA5E9?style=for-the-badge" alt="Komi Store" /></a>
-  <a href="https://awesome-morphe.pages.dev/"><img src="https://img.shields.io/badge/Awesome%20Morphe-indexed-10B981?style=for-the-badge" alt="Awesome Morphe" /></a>
+  <a href="https://morphe.software/add-source?github=mjyoke1111/x-enhanced"><img src="docs/badge-morphe-manager.svg" alt="Morphe Manager signed source" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/releases"><img src="docs/badge-github-releases.svg" alt="GitHub Releases" /></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.twitter.android%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmjyoke1111%2Fx-enhanced%22%2C%22author%22%3A%22mjyoke1111%22%2C%22name%22%3A%22X%20Enhanced%22%7D"><img src="docs/badge-obtainium.svg" alt="Add to Obtainium" /></a>
+  <a href="https://komistore.app/"><img src="docs/badge-komi-store.svg" alt="Komi Store" /></a>
+  <a href="https://awesome-morphe.pages.dev/"><img src="docs/badge-awesome-morphe.svg" alt="Awesome Morphe" /></a>
 </p>
 
 > **Published everywhere, automatically.** Every release runs the store fan-out ([`.github/workflows/publish-stores.yml`](.github/workflows/publish-stores.yml)): signed `.mpp` → **Morphe Manager**, **GitHub Releases**, **Awesome Morphe** and **morphe-patches.software**; release APK assets → **Obtainium** and **Komi Store**. Tag push → release → fan-out, no manual publishing step. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
 
 <p>
-  <a href="https://mjyoke1111.github.io/x-enhanced/"><img src="https://img.shields.io/badge/Homepage-x--enhanced-0EA5E9?style=for-the-badge" alt="X Enhanced Homepage" /></a>
-  <a href="https://buymeacoffee.com/mjyoke1111"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee" /></a>
-  <a href="https://github.com/mjyoke1111/mjyoke-morphe-patches"><img src="https://img.shields.io/badge/All--in--One%20Source-mjyoke--morphe--patches-7C3AED?style=for-the-badge" alt="MJYOKE Morphe Patches" /></a>
-  <a href="https://github.com/mjyoke1111/gphotos-ultimate"><img src="https://img.shields.io/badge/Sister%20Bundle-GPhotos%20Ultimate-2DD4BF?style=for-the-badge" alt="GPhotos Ultimate" /></a>
-  <a href="https://github.com/mjyoke1111/x-enhanced/issues"><img src="https://img.shields.io/badge/Report%20a%20Bug-EF4444?style=for-the-badge&logo=github&logoColor=white" alt="Report a bug" /></a>
+  <a href="https://mjyoke1111.github.io/x-enhanced/"><img src="docs/badge-homepage.svg" alt="X Enhanced Homepage" /></a>
+  <a href="https://buymeacoffee.com/mjyoke1111"><img src="docs/badge-buy-me-a-coffee.svg" alt="Buy me a coffee" /></a>
+  <a href="https://github.com/mjyoke1111/mjyoke-morphe-patches"><img src="docs/badge-all-in-one-source.svg" alt="MJYOKE Morphe Patches" /></a>
+  <a href="https://github.com/mjyoke1111/gphotos-ultimate"><img src="docs/badge-sister-bundle.svg" alt="GPhotos Ultimate" /></a>
+  <a href="https://github.com/mjyoke1111/x-enhanced/issues"><img src="docs/badge-report-a-bug.svg" alt="Report a bug" /></a>
 </p>
 
 <p>
