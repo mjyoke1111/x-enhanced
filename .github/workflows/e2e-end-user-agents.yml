@@ -209,7 +209,7 @@ jobs:
 
       - name: Upload web autonomous agent evidence (screenshots, videos, logs, axe)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-autonomous-agent-evidence
           path: e2e-cloud/out/web-agent
@@ -243,7 +243,7 @@ jobs:
 
       - name: Upload relay parity report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: relay-cross-surface-report
           path: e2e-cloud/out/relay
@@ -307,7 +307,7 @@ jobs:
 
       - name: Upload Morphe CLI consumer report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: morphe-cli-consumer-report
           path: e2e-cloud/out/morphe
@@ -396,7 +396,7 @@ jobs:
 
       - name: Upload unified triaged report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: end-user-qa-triaged-report
           path: e2e-cloud/out/triaged
